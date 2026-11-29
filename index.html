@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.29 -->
+<!-- Hurrier Live Operations Dashboard v10.33 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.29</title>
+  <title>Hurrier Live Operations Dashboard v10.33</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,20 +38,26 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.29...
+      Loading Hurrier Live Operations Dashboard v10.33...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.31";
+    const APP_VERSION = "10.33";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
     const DEFAULT_FIREBASE_WEB_API_KEY = "AIzaSyAUFa71qNOwspBovGSE3pCfTDkoH5MLMps";
     const AUTH_BRIDGE_STORAGE_KEY = "hurrier_fb_bridge_auth";
     const PAGE_SIZE = 50;
+
+    function safeFbKey(val) {
+      return String(val || "")
+        .trim()
+        .replace(/[.#$/[\]]/g, "_");
+    }
 
     function emailToFirebaseKey(email) {
       return String(email || "")
@@ -1406,15 +1412,6 @@
       return "";
     }
 
-    function isFutureOrActiveTimestamp(rawVal) {
-      if (!rawVal) return false;
-      const s = String(rawVal).trim();
-      if (!s || s.startsWith("0001-01-01")) return false;
-      if (/^\d{1,2}:\d{2}(\s*[AP]M)?$/i.test(s)) return true;
-      const d = typeof rawVal === "number" ? new Date(rawVal > 1e12 ? rawVal : rawVal * 1000) : new Date(s);
-      return !Number.isNaN(d.getTime()) && d.getTime() > Date.now() - 60 * 1000;
-    }
-
     function extractCourierStatusDetails(fetchedCourierEntry, knownMeta, isRefreshingLive = false) {
       if (!fetchedCourierEntry && !knownMeta?.status) {
         return {
@@ -1622,7 +1619,6 @@
 
       const [connectionStatus, setConnectionStatus] = useState("connecting");
       const [lastSyncTime, setLastSyncTime] = useState("-");
-      // v10.31: track bundle age so the header shows an honest STALE state instead of a fake LIVE
       const [lastBundleUpdatedAt, setLastBundleUpdatedAt] = useState(0);
       const [bundleAgeSeconds, setBundleAgeSeconds] = useState(0);
       useEffect(() => {
@@ -1719,6 +1715,7 @@
                   JSON.stringify({
                     ...rawBridge,
                     idToken: tok,
+                    refreshToken: window.firebase.auth().currentUser.refreshToken || rawBridge.refreshToken || "",
                     email: window.firebase.auth().currentUser.email,
                     apiKey: firebaseApiKey,
                     updatedAt: Date.now()
@@ -1847,11 +1844,11 @@
         }
       };
 
-      // On-demand Courier Detail Fetching
       const fetchCourierDetailsOnDemand = useCallback(
         async (courierId, courierName, forceRefresh = false) => {
           const cid = String(courierId || "").trim();
           if (!cid) return null;
+          const safeCidKey = safeFbKey(cid);
           if (!forceRefresh && courierDetailsCache[cid]) return courierDetailsCache[cid];
 
           if (forceRefresh) setIsCourierModalRefreshing(true);
@@ -1869,7 +1866,7 @@
 
             for (let attempt = 0; attempt < 14; attempt++) {
               await new Promise((r) => setTimeout(r, 450));
-              const res = await dbFetch(`/courier_details/${encodeURIComponent(cid)}`);
+              const res = await dbFetch(`/courier_details/${encodeURIComponent(safeCidKey)}`);
               if (res.ok) {
                 const data = await res.json();
                 const isFreshEnough =
@@ -2114,7 +2111,7 @@
         setIsZoneSetupConfirmed(false);
       }, []);
 
-      // Instant Firebase Shared 2h Completed Archive Hydration on Login/Reload (< 0.3s)
+      // Instant Firebase Shared 2h Completed Archive Hydration on Login/Reload
       useEffect(() => {
         if (authState !== "authorized" || !isZoneSetupConfirmed || selectedZoneIds.length === 0) return;
         let cancelled = false;
@@ -2214,18 +2211,21 @@
           });
           setDeliveries(mappedDeliveries);
 
-          if (Array.isArray(bundle.completedRecords) && bundle.completedRecords.length > 0) {
-            const cutoff2h = Date.now() - 2 * 3600 * 1000;
-            const mappedComp = bundle.completedRecords
-              .map(mapHurrierCompletedRecord)
-              .filter(
-                (item) =>
-                  !item.orderStatus.includes("cancel") &&
-                  item.completedTimestamp >= cutoff2h
-              );
-            setCompletedOrders(mappedComp);
+          const cutoff2h = Date.now() - 2 * 3600 * 1000;
+          if (Array.isArray(bundle.completedRecords)) {
+            if (bundle.completedRecords.length > 0) {
+              const mappedComp = bundle.completedRecords
+                .map(mapHurrierCompletedRecord)
+                .filter(
+                  (item) =>
+                    !item.orderStatus.includes("cancel") &&
+                    item.completedTimestamp >= cutoff2h
+                );
+              setCompletedOrders(mappedComp);
+            } else if (Number(bundle.completedLastSweepAt || 0) > 0) {
+              setCompletedOrders([]);
+            }
           } else {
-            const cutoff2h = Date.now() - 2 * 3600 * 1000;
             setCompletedOrders((prev) =>
               prev.filter((item) => item.completedTimestamp >= cutoff2h)
             );
@@ -2296,6 +2296,7 @@
         async (orderItem, opts = {}) => {
           if (!orderItem?.id || orderItem.id === "-") return;
           const code = String(orderItem.id).trim();
+          const safeCodeKey = safeFbKey(code);
           const internalOrderId = String(
             orderItem?.orderId || orderItem?.raw?.order?.id || ""
           ).trim();
@@ -2324,7 +2325,7 @@
           }
 
           const sendOrderDetailRequest = async () => {
-            await dbFetch(`/config/order_detail_reqs/${encodeURIComponent(code)}`, {
+            await dbFetch(`/config/order_detail_reqs/${encodeURIComponent(safeCodeKey)}`, {
               method: "PUT",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -2342,7 +2343,7 @@
             let cachedUpdatedAt = 0;
             let hasCompleteTransitions = false;
             if (!forceRefresh) {
-              const quickRes = await dbFetch(`/order_details/${encodeURIComponent(code)}`);
+              const quickRes = await dbFetch(`/order_details/${encodeURIComponent(safeCodeKey)}`);
               if (quickRes.ok) {
                 const quickData = await quickRes.json();
                 if (quickData && typeof quickData === "object") {
@@ -2383,7 +2384,7 @@
                 sendOrderDetailRequest().catch(() => {});
               }
 
-              const res = await dbFetch(`/order_details/${encodeURIComponent(code)}`);
+              const res = await dbFetch(`/order_details/${encodeURIComponent(safeCodeKey)}`);
               if (res.ok) {
                 const data = await res.json();
                 if (
@@ -2715,7 +2716,6 @@
         [matchesZoneFilter, zoneMatchedParentOrderKeys]
       );
 
-      // Base deliveries for active tab
       const baseTabDeliveries = useMemo(() => {
         return deliveries.filter((d) => {
           if (d.tabName !== activeTab) return false;
@@ -2724,7 +2724,6 @@
         });
       }, [deliveries, activeTab, selectedCity, matchesZoneFilterWithSiblings]);
 
-      // Status counts for current tab (for Status Filter Pills Bar)
       const tabStatusSummary = useMemo(() => {
         const counts = {};
         baseTabDeliveries.forEach((d) => {
@@ -2974,6 +2973,7 @@
           return;
         }
         const cleanCode = rawQ.replace(/^(HF_[A-Z]{2}|ODR_[A-Z]{2})/i, "").trim();
+        const safeLookupKey = safeFbKey(cleanCode);
         if (baseVisibleCompletedOrders.some((o) => String(o.id) === cleanCode)) {
           setDirectCompletedLookup({ query: cleanCode, loading: false, status: "local", orderItem: null });
           return;
@@ -2984,7 +2984,7 @@
           setDirectCompletedLookup({ query: cleanCode, loading: true, status: "", orderItem: null });
           try {
             const reqAt = Date.now();
-            await dbFetch(`/config/completed_id_reqs/${encodeURIComponent(cleanCode)}`, {
+            await dbFetch(`/config/completed_id_reqs/${encodeURIComponent(safeLookupKey)}`, {
               method: "PUT",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ code: cleanCode, requestedAt: reqAt })
@@ -2994,7 +2994,7 @@
               if (cancelled) return;
               await new Promise((r) => setTimeout(r, 500));
               if (cancelled) return;
-              const res = await dbFetch(`/session_bundles/comp_id_${encodeURIComponent(cleanCode)}`);
+              const res = await dbFetch(`/session_bundles/comp_id_${encodeURIComponent(safeLookupKey)}`);
               if (res.ok) {
                 const data = await res.json();
                 if (data && data.code === cleanCode && Number(data.updatedAt || 0) >= reqAt - 3000) {
@@ -3087,7 +3087,6 @@
         );
       }, [selectedCourier, courierDetailsCache, knownCouriersMeta, isCourierModalRefreshing]);
 
-      // Instant Matched Riders in Selected Zones (Matches User ID, Courier ID, Phone, or Name across ALL statuses)
       const matchedZoneCouriers = useMemo(() => {
         const rawQ = searchQuery.trim();
         if (rawQ.length < 3) return [];
@@ -3121,7 +3120,6 @@
         });
       }, [searchQuery, activeCouriersList]);
 
-      // Exact delay in minutes as reported by Hurrier stats
       const getZoneDelayInfo = useCallback((zoneId, zsObj) => {
         const st = zsObj?.stat || {};
         const spStatDelay = Math.round(Number(zsObj?.delay ?? st.delay ?? 0) * 10) / 10;
@@ -4387,7 +4385,7 @@
                 </div>
               </div>
 
-              {/* Row 2: Live Status Filter Pills Bar (Accepted / Near Pickup / Picked Up / Left Pickup / Near Dropoff) */}
+              {/* Row 2: Live Status Filter Pills Bar */}
               {tabStatusSummary.orderedStatuses.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50/90 border border-gray-200">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -5991,7 +5989,6 @@
                   </div>
                 )}
 
-                {/* Instant Matched Riders in Selected Zones (User ID / Phone / Name across all statuses) */}
                 {!riderSearchReq && activeTab !== "Active Couriers" && matchedZoneCouriers.length > 0 && (
                   <div className="mb-4 p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200 shadow-sm space-y-2.5">
                     <div className="text-xs font-bold text-emerald-900 flex items-center justify-between">
@@ -6046,7 +6043,6 @@
                   </div>
                 )}
 
-                {/* Live Rider Search Banner */}
                 {riderSearchReq && (
                   <div className="mb-4 p-4 rounded-xl bg-gradient-to-r from-slate-50 to-blue-50/60 border border-blue-200 shadow-sm space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
