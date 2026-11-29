@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.29
-// @description  [v10.29] Unified Version Sync + Zone Delay Minutes + 20s Stale Data Auto-Failover
+// @version      10.30
+// @description  [v10.30] Honest Firebase Error Badge + 35s Session Window + Archive Warm While Waiting
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -21,7 +21,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "10.29";
+  const SCRIPT_VERSION = "10.30";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1492,15 +1492,30 @@
         updatedAt: now
       }).catch(() => {});
 
+      // v10.30: Firebase read failures are no longer disguised as "no dashboard" —
+      // a dead auth bridge now shows an explicit red error badge instead
+      let sessionsReadFailed = false;
       const [sessionsRaw, feedersRaw] = await Promise.all([
-        firebaseReq("GET", "/active_sessions").catch(() => ({})),
+        firebaseReq("GET", "/active_sessions").catch(() => {
+          sessionsReadFailed = true;
+          return {};
+        }),
         firebaseReq("GET", "/config/feeders").catch(() => ({}))
       ]);
 
       const sessionsObj = sessionsRaw || {};
+      // 35s freshness window (v10.6 parity) — tolerant of background-tab timer throttling
       const activeSessions = Object.values(sessionsObj).filter(
-        (s) => s && s.sessionId && now - Number(s.lastSeen || 0) < 25000
+        (s) => s && s.sessionId && now - Number(s.lastSeen || 0) < 35000
       );
+
+      if (sessionsReadFailed) {
+        setBadge(
+          "#b91c1c",
+          `v${SCRIPT_VERSION} • Firebase Auth Error — Reopen Dashboard Tab & Login`
+        );
+        return;
+      }
 
       const isFeederDataHealthy = (fVal, refNow) => {
         const lastOk = Number(fVal?.lastDataSuccessAt || 0);
@@ -1592,10 +1607,29 @@
       latestActiveSessionsSnapshot = activeSessions;
 
       if (activeSessions.length === 0 || unionZoneIds.length === 0) {
+        // v10.30: tell WHY we are waiting — no dashboard at all vs session covered by another feeder
+        const waitLabel =
+          activeSessions.length === 0
+            ? "Waiting for Dashboard..."
+            : isRelayLeader
+            ? "Session Covered by Other Admin"
+            : "Backup • Primary Feeder Covering";
         setBadge(
           isRelayLeader ? "#15803d" : "#0d9488",
-          `v${SCRIPT_VERSION} [${isRelayLeader ? "Primary Relay" : "Admin Feeder"}] Waiting for Dashboard...`
+          `v${SCRIPT_VERSION} [${isRelayLeader ? "Primary Relay" : "Admin Feeder"}] ${waitLabel}`
         );
+        // v10.30: keep the shared completed archive warm even with 0 viewers,
+        // so a freshly opened dashboard hydrates instantly (sweep self-throttles to 15 min)
+        if (isRelayLeader) {
+          try {
+            const forceReq = await firebaseReq("GET", "/config/completed_force_sync_req");
+            sweepCompletedOrdersLast2Hours(
+              !!(forceReq && Number(forceReq.requestedAt || 0) > lastCompletedSweepAt)
+            );
+          } catch {
+            sweepCompletedOrdersLast2Hours(false);
+          }
+        }
         return;
       }
 
