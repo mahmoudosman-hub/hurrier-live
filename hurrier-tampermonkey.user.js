@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.30
-// @description  [v10.30] Honest Firebase Error Badge + 35s Session Window + Archive Warm While Waiting
+// @version      10.31
+// @description  [v10.31] Network-Hang Protection (15s timeouts + loop watchdog) + Dashboard STALE indicator
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -21,7 +21,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "10.30";
+  const SCRIPT_VERSION = "10.31";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -240,11 +240,19 @@
     if (bodyObj !== undefined) {
       opts.body = JSON.stringify(bodyObj);
     }
-    let res = await fetch(buildUrl(token), opts);
+    // v10.31: 15s hard timeout so a hanging connection can never stall the 2s loop forever
+    const doFetch = (tok) => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 15000);
+      return fetch(buildUrl(tok), { ...opts, signal: ctrl.signal }).finally(() =>
+        clearTimeout(timer)
+      );
+    };
+    let res = await doFetch(token);
     if (res.status === 401 || res.status === 403) {
       token = await getValidFirebaseIdToken(true);
       if (token) {
-        res = await fetch(buildUrl(token), opts);
+        res = await doFetch(token);
       }
     }
     if (!res.ok) throw new Error(`FB_${res.status}`);
@@ -314,7 +322,9 @@
     const res = await fetch(url, {
       method: "GET",
       credentials: "include",
-      headers
+      headers,
+      // v10.31: 15s hard timeout — a hanging Hurrier API call must not freeze the loop
+      signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined
     });
     if (!res.ok) {
       throw new Error(`HURRIER_${res.status}`);
@@ -1463,9 +1473,17 @@
   }
 
   let isMainLoopRunning = false;
+  let mainLoopStartedAt = 0;
 
   async function mainSyncLoop() {
-    if (isMainLoopRunning) return;
+    if (isMainLoopRunning) {
+      // v10.31 watchdog: if a tick has been stuck >45s (hanging network), force-unlock
+      if (mainLoopStartedAt && Date.now() - mainLoopStartedAt > 45000) {
+        isMainLoopRunning = false;
+      } else {
+        return;
+      }
+    }
     if (!acquireLocalTabLock()) {
       setBadge("#64748b", `v${SCRIPT_VERSION} [2nd Tab Standby]`);
       return;
@@ -1478,6 +1496,7 @@
     }
 
     isMainLoopRunning = true;
+    mainLoopStartedAt = Date.now();
     try {
       const myEmail = String(getBridgedLeaderEmail() || "").trim().toLowerCase();
       const now = Date.now();
