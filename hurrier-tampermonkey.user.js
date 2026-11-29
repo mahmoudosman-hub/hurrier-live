@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.32
-// @description  [v10.32] Anti-Deadlock: Emergency Takeover when Primary silently stops publishing bundles
+// @version      10.33
+// @description  [v10.33] Verified Multi-Admin Relay, Compact Bundles & Fast Order Transitions
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -21,7 +21,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "10.32";
+  const SCRIPT_VERSION = "10.33";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -155,7 +155,7 @@
   setInterval(checkGitHubForScriptUpdates, 90000);
 
   // ============================================================================
-  // 3) FIREBASE AUTH TOKEN BRIDGE & AUTO-REFRESH
+  // 3) FIREBASE AUTH TOKEN BRIDGE & GM_xmlhttpRequest CLIENT
   // ============================================================================
   function readStoredAuthBridge() {
     try {
@@ -190,19 +190,55 @@
     return b?.email || "";
   }
 
+  function gmHttpRequest(method, url, headers = {}, body = undefined, timeoutMs = 25000) {
+    if (typeof GM_xmlhttpRequest !== "function") {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      return fetch(url, {
+        method,
+        headers,
+        body,
+        signal: ctrl.signal
+      })
+        .then(async (res) => ({
+          status: res.status,
+          ok: res.ok,
+          responseText: await res.text()
+        }))
+        .finally(() => clearTimeout(timer));
+    }
+
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method,
+        url,
+        headers,
+        data: body,
+        timeout: timeoutMs,
+        onload: (res) =>
+          resolve({
+            status: Number(res.status || 0),
+            ok: res.status >= 200 && res.status < 300,
+            responseText: res.responseText || ""
+          }),
+        onerror: () => reject(new Error("GM_NET_ERR")),
+        ontimeout: () => reject(new Error("GM_TIMEOUT"))
+      });
+    });
+  }
+
   async function refreshFirebaseIdToken(bridge) {
     if (!bridge?.refreshToken || !bridge?.apiKey) return bridge?.idToken || "";
     try {
-      const res = await fetch(
+      const res = await gmHttpRequest(
+        "POST",
         `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(bridge.apiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(bridge.refreshToken)}`
-        }
+        { "Content-Type": "application/x-www-form-urlencoded" },
+        `grant_type=refresh_token&refresh_token=${encodeURIComponent(bridge.refreshToken)}`,
+        15000
       );
-      if (!res.ok) return bridge?.idToken || "";
-      const data = await res.json();
+      if (!res.ok || !res.responseText) return bridge?.idToken || "";
+      const data = JSON.parse(res.responseText);
       if (data && data.id_token) {
         const updated = {
           ...bridge,
@@ -233,31 +269,23 @@
     const sep = path.includes("?") ? "&" : "?";
     const buildUrl = (tok) =>
       `${FIREBASE_DB_URL}${path}.json${tok ? `${sep}auth=${encodeURIComponent(tok)}` : ""}`;
-    const opts = {
-      method,
-      headers: { "Content-Type": "application/json" }
-    };
-    if (bodyObj !== undefined) {
-      opts.body = JSON.stringify(bodyObj);
-    }
-    // v10.31: 15s hard timeout so a hanging connection can never stall the 2s loop forever
-    const doFetch = (tok) => {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 15000);
-      return fetch(buildUrl(tok), { ...opts, signal: ctrl.signal }).finally(() =>
-        clearTimeout(timer)
-      );
-    };
-    let res = await doFetch(token);
+    const headers = { "Content-Type": "application/json" };
+    const bodyStr = bodyObj !== undefined ? JSON.stringify(bodyObj) : undefined;
+
+    let res = await gmHttpRequest(method, buildUrl(token), headers, bodyStr, 25000);
     if (res.status === 401 || res.status === 403) {
       token = await getValidFirebaseIdToken(true);
       if (token) {
-        res = await doFetch(token);
+        res = await gmHttpRequest(method, buildUrl(token), headers, bodyStr, 25000);
       }
     }
-    if (!res.ok) throw new Error(`FB_${res.status}`);
-    if (method === "DELETE") return null;
-    return res.json();
+    if (!res.ok) throw new Error(`FB_${res.status || "ERR"}`);
+    if (method === "DELETE" || !res.responseText) return null;
+    try {
+      return JSON.parse(res.responseText);
+    } catch {
+      return null;
+    }
   }
 
   // ============================================================================
@@ -303,7 +331,6 @@
   }
 
   function preserveLargeJsonIntegers(rawText) {
-    // Wrap 15+ digit numeric values in quotes so 64-bit order IDs never lose precision in JS
     return String(rawText || "").replace(
       /(:\s*)(\d{15,22})(?=\s*[,}\]])/g,
       '$1"$2"'
@@ -319,19 +346,24 @@
     if (jwt) {
       headers.Authorization = `Bearer ${jwt}`;
     }
-    const res = await fetch(url, {
-      method: "GET",
-      credentials: "include",
-      headers,
-      // v10.31: 15s hard timeout — a hanging Hurrier API call must not freeze the loop
-      signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined
-    });
-    if (!res.ok) {
-      throw new Error(`HURRIER_${res.status}`);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const res = await fetch(url, {
+        method: "GET",
+        credentials: "include",
+        headers,
+        signal: ctrl.signal
+      });
+      if (!res.ok) {
+        throw new Error(`HURRIER_${res.status}`);
+      }
+      const rawText = await res.text();
+      if (!rawText) return {};
+      return JSON.parse(preserveLargeJsonIntegers(rawText));
+    } finally {
+      clearTimeout(timer);
     }
-    const rawText = await res.text();
-    if (!rawText) return {};
-    return JSON.parse(preserveLargeJsonIntegers(rawText));
   }
 
   async function hurrierGetWithRetry(path, retries = 2, delayMs = 150) {
@@ -379,7 +411,7 @@
   }
 
   // ============================================================================
-  // 5) SHARED HELPERS, PRIORITY YIELDING & CAIRO DATE/TIME UTILITIES
+  // 5) SHARED HELPERS, RECORD COMPACTORS & PRIORITY YIELDING
   // ============================================================================
   let priorityUrgentUntil = 0;
   let isCompletedSweepRunning = false;
@@ -404,6 +436,128 @@
       .trim();
   }
 
+  function safeFbKey(val) {
+    return String(val || "")
+      .trim()
+      .replace(/[.#$/[\]]/g, "_");
+  }
+
+  function compactDeliveryRecord(rec) {
+    if (!rec || typeof rec !== "object") return rec;
+    const o = rec.order || {};
+    const drop = o.dropoff_address || o.drop_off_address || {};
+    const pick = o.pickup_address || {};
+    const hasTopSps = Array.isArray(rec.starting_points) && rec.starting_points.length > 0;
+
+    return {
+      id: rec.id,
+      is_primary: rec.is_primary,
+      is_returning: rec.is_returning,
+      status: rec.status,
+      capacity: rec.capacity,
+      distance: rec.distance,
+      courier_id: rec.courier_id,
+      courier_name: rec.courier_name,
+      starting_points: rec.starting_points || [],
+      order: {
+        id: o.id,
+        code: o.code,
+        confirmation_number: o.confirmation_number,
+        order_code: o.order_code,
+        vendor_order_number: o.vendor_order_number,
+        vendor_name: o.vendor_name,
+        restaurant_name: o.restaurant_name,
+        vendor_code: o.vendor_code,
+        vertical_type: o.vertical_type,
+        vendor_vertical_type: o.vendor_vertical_type,
+        is_pre_order: o.is_pre_order,
+        is_preorder: o.is_preorder,
+        is_cash_collection: o.is_cash_collection,
+        is_card_on_delivery: o.is_card_on_delivery,
+        scheduled_dropoff_at: o.scheduled_dropoff_at,
+        scheduled_drop_off_at: o.scheduled_drop_off_at,
+        scheduled_pickup_at: o.scheduled_pickup_at,
+        placed_at: o.placed_at,
+        send_to_restaurant_at: o.send_to_restaurant_at,
+        restaurant_confirmed_at: o.restaurant_confirmed_at,
+        order_value: o.order_value,
+        total: o.total,
+        tags: o.tags || [],
+        dropoff_address: {
+          city: drop.city,
+          city_name: drop.city_name,
+          street_address: drop.street_address,
+          district: drop.district,
+          building: drop.building,
+          floor: drop.floor,
+          apartment_number: drop.apartment_number,
+          special_instructions: drop.special_instructions,
+          ...(hasTopSps ? {} : { starting_points: drop.starting_points || [] })
+        },
+        pickup_address: {
+          street_address: pick.street_address,
+          district: pick.district,
+          city: pick.city,
+          city_name: pick.city_name
+        },
+        ...(o.customer ? { customer: o.customer } : {}),
+        ...(o.customer_name ? { customer_name: o.customer_name } : {}),
+        ...(o.customer_phone_number ? { customer_phone_number: o.customer_phone_number } : {})
+      }
+    };
+  }
+
+  function compactCompletedRecord(rec) {
+    if (!rec || typeof rec !== "object") return rec;
+    const o = rec.order || {};
+    const drop = o.drop_off_address || o.dropoff_address || {};
+    const pd = rec.primary_delivery || {};
+    const pt = rec.primary_delivery_timings || {};
+
+    return {
+      __completed_at_ms: extractRecordCompletedMs(rec),
+      order: {
+        id: o.id,
+        confirmation_number: o.confirmation_number,
+        code: o.code,
+        order_code: o.order_code,
+        vendor_order_number: o.vendor_order_number,
+        vendor_name: o.vendor_name,
+        restaurant_name: o.restaurant_name,
+        vendor_code: o.vendor_code,
+        status: o.status,
+        placed_at: o.placed_at,
+        updated_at: o.updated_at,
+        current_state_transition: o.current_state_transition,
+        total: o.total,
+        order_value: o.order_value,
+        is_preorder: o.is_preorder,
+        is_pre_order: o.is_pre_order,
+        deliveries_dropoff_issues: o.deliveries_dropoff_issues,
+        drop_off_address: {
+          city: drop.city,
+          city_name: drop.city_name,
+          street_address: drop.street_address,
+          starting_points: drop.starting_points || []
+        }
+      },
+      primary_delivery: {
+        courier_name: pd.courier_name,
+        courier_id: pd.courier_id,
+        delivery_distance: pd.delivery_distance
+      },
+      primary_delivery_timings: {
+        accepting_time: pt.accepting_time,
+        vendor_late: pt.vendor_late,
+        courier_late: pt.courier_late,
+        wait_pickup_time: pt.wait_pickup_time,
+        delivery_late: pt.delivery_late,
+        time_in_bag: pt.time_in_bag,
+        total_time: pt.total_time
+      }
+    };
+  }
+
   function buildStartingPointQueryParams(zoneIds) {
     const clean = Array.from(
       new Set((Array.isArray(zoneIds) ? zoneIds : []).map(Number).filter((n) => n > 0))
@@ -422,6 +576,9 @@
   }
 
   function extractRecordCompletedMs(rec) {
+    if (rec?.__completed_at_ms && Number(rec.__completed_at_ms) > 0) {
+      return Number(rec.__completed_at_ms);
+    }
     const order = rec?.order || {};
     const primaryDel = rec?.primary_delivery || {};
     const timings = rec?.primary_delivery_timings || {};
@@ -542,7 +699,6 @@
         nextPage += batchPages.length;
       }
     } else if (firstRecords.length >= 50) {
-      // Hurrier API omits total_pages; probe in parallel batches of 6 until a short/empty page is reached
       let nextPage = 2;
       const maxPagesCap = 45;
       let reachedEnd = false;
@@ -765,7 +921,6 @@
     const firstRecs = Array.isArray(p1?.records) ? p1.records : [];
     if (firstRecs.length < 50) return 1;
 
-    // Exponential probe + binary search to find exact last page when total_pages is omitted
     let lo = 1;
     let hi = 64;
     while (hi <= 32768) {
@@ -828,9 +983,9 @@
         let anyInWindow = false;
         for (const rec of recs) {
           const compMs = extractRecordCompletedMs(rec);
-          const oid = String(rec?.order?.id || rec?.order?.confirmation_number || "");
+          const oid = safeFbKey(rec?.order?.id || rec?.order?.confirmation_number || "");
           if (oid && compMs >= cutoff2h) {
-            completedArchiveMap.set(oid, rec);
+            completedArchiveMap.set(oid, compactCompletedRecord(rec));
             anyInWindow = true;
           }
         }
@@ -874,7 +1029,6 @@
         }
       }
 
-      // Prune entries older than 2 hours
       for (const [k, rec] of completedArchiveMap.entries()) {
         if (extractRecordCompletedMs(rec) < cutoff2h) {
           completedArchiveMap.delete(k);
@@ -883,11 +1037,10 @@
 
       lastCompletedSweepAt = Date.now();
 
-      // Persist shared 2h archive to Firebase
       const archivePayload = {};
       let count = 0;
       for (const [k, rec] of completedArchiveMap.entries()) {
-        if (count >= 1500) break;
+        if (count >= 1200) break;
         archivePayload[k] = rec;
         count++;
       }
@@ -911,7 +1064,6 @@
         const { reqId, sessionId, dateStr, fromMs, toMs } = req;
         const totalPages = await findLastCompletedPageForDate(dateStr);
 
-        // Binary search for page range around [fromMs, toMs]
         let lo = 1;
         let hi = totalPages;
         let pivotPage = totalPages;
@@ -965,7 +1117,7 @@
                 const oid = String(r?.order?.id || r?.order?.confirmation_number || "");
                 if (oid && !seenIds.has(oid)) {
                   seenIds.add(oid);
-                  matchedRecords.push(r);
+                  matchedRecords.push(compactCompletedRecord(r));
                 }
               }
             }
@@ -997,7 +1149,8 @@
         if (processedCompletedIdReqs.get(cleanCode) === reqAt) continue;
         processedCompletedIdReqs.set(cleanCode, reqAt);
 
-        // 1) Check in-memory 2h archive first
+        const safeLookupKey = safeFbKey(cleanCode);
+
         for (const rec of completedArchiveMap.values()) {
           const o = rec?.order || {};
           if (
@@ -1005,7 +1158,7 @@
             String(o.id || "") === cleanCode ||
             String(o.order_code || "").endsWith(cleanCode)
           ) {
-            await firebaseReq("PUT", `/session_bundles/comp_id_${encodeURIComponent(cleanCode)}`, {
+            await firebaseReq("PUT", `/session_bundles/comp_id_${encodeURIComponent(safeLookupKey)}`, {
               code: cleanCode,
               found: true,
               status: String(o.status || "completed").toLowerCase(),
@@ -1020,7 +1173,6 @@
           }
         }
 
-        // 2) Query Hurrier Detail endpoint directly
         let foundOrder = null;
         for (const cTry of [cleanCode, `HF_EG${cleanCode}`]) {
           try {
@@ -1051,15 +1203,15 @@
               courier_id: foundOrder.assigned_couriers?.[0]?.id || ""
             }
           };
-          await firebaseReq("PUT", `/session_bundles/comp_id_${encodeURIComponent(cleanCode)}`, {
+          await firebaseReq("PUT", `/session_bundles/comp_id_${encodeURIComponent(safeLookupKey)}`, {
             code: cleanCode,
             found: true,
             status: String(foundOrder.status || "completed").toLowerCase(),
-            record: wrappedRec,
+            record: compactCompletedRecord(wrappedRec),
             updatedAt: Date.now()
           });
         } else {
-          await firebaseReq("PUT", `/session_bundles/comp_id_${encodeURIComponent(cleanCode)}`, {
+          await firebaseReq("PUT", `/session_bundles/comp_id_${encodeURIComponent(safeLookupKey)}`, {
             code: cleanCode,
             found: false,
             status: "not_found",
@@ -1117,6 +1269,7 @@
             processedOrderReqTimestamps.set(key, reqAt);
 
             const code = String(req.code || key || "").trim();
+            const safeCodeKey = safeFbKey(code);
             const orderCode = String(req.orderCode || (code ? `HF_EG${code}` : "")).trim();
             const internalOrderId = String(req.internalOrderId || "").trim();
             const explicitDeliveryId = String(req.deliveryId || "").trim();
@@ -1191,9 +1344,8 @@
               return null;
             };
 
-            // Fetch Detail + Deliveries + Existing Cache immediately without waiting for slow Notes endpoints
             const [existingCached, detRes, delRes] = await Promise.allSettled([
-              firebaseReq("GET", `/order_details/${encodeURIComponent(code)}`).catch(() => null),
+              firebaseReq("GET", `/order_details/${encodeURIComponent(safeCodeKey)}`).catch(() => null),
               fetchOrderDetailAnyId(),
               fetchOrderDeliveriesAnyId()
             ]);
@@ -1252,13 +1404,13 @@
               notes: finalNotes,
               updatedAt: Date.now()
             };
-            await firebaseReq("PUT", `/order_details/${encodeURIComponent(code)}`, payload);
+            await firebaseReq("PUT", `/order_details/${encodeURIComponent(safeCodeKey)}`, payload);
             priorityUrgentUntil = 0;
             firebaseReq("DELETE", `/config/order_detail_reqs/${encodeURIComponent(key)}`).catch(
               () => {}
             );
 
-            // Non-blocking background notes check (never delays transitions display)
+            // Non-blocking background notes check
             (async () => {
               try {
                 const notePaths = [
@@ -1274,7 +1426,7 @@
                       ? nData
                       : null;
                     if (nArr && nArr.length > 0) {
-                      await firebaseReq("PATCH", `/order_details/${encodeURIComponent(code)}`, {
+                      await firebaseReq("PATCH", `/order_details/${encodeURIComponent(safeCodeKey)}`, {
                         notes: { dispatcher_notes: nArr },
                         updatedAt: Date.now()
                       });
@@ -1289,12 +1441,13 @@
       }
     } catch {}
 
-    // B) On-Demand Courier Profile & Balance Request
+    // B) On-Demand Courier Profile Request
     try {
       const cReq = await firebaseReq("GET", "/config/courier_detail_req");
       if (cReq && cReq.courierId && Number(cReq.requestedAt || 0) > lastCourierReqTimestamp) {
         lastCourierReqTimestamp = Number(cReq.requestedAt);
         const cid = String(cReq.courierId).trim();
+        const safeCidKey = safeFbKey(cid);
         const cachedC = latestCachedCouriersById.get(cid);
         let detailData = null;
         let balanceVal = null;
@@ -1318,7 +1471,7 @@
         const unwrapped = detailData?.courier || detailData || cachedC || {};
         const norm = normalizeCourierObject({ courier: unwrapped }, cachedC?.starting_point_id);
 
-        await firebaseReq("PUT", `/courier_details/${encodeURIComponent(cid)}`, {
+        await firebaseReq("PUT", `/courier_details/${encodeURIComponent(safeCidKey)}`, {
           courier: unwrapped,
           balance: balanceVal,
           normalized: norm
@@ -1418,6 +1571,7 @@
   let lastDataSuccessAt = 0;
   let latestUnionZoneIds = [];
   let latestActiveSessionsSnapshot = [];
+  const lastCompletedSentAtBySession = new Map();
 
   function acquireLocalTabLock() {
     try {
@@ -1462,6 +1616,8 @@
       ? rec.starting_points
       : Array.isArray(order?.drop_off_address?.starting_points)
       ? order.drop_off_address.starting_points
+      : Array.isArray(order?.dropoff_address?.starting_points)
+      ? order.dropoff_address.starting_points
       : [];
     if (sps.length === 0) return true;
     return sps.some((sp) => {
@@ -1477,7 +1633,6 @@
 
   async function mainSyncLoop() {
     if (isMainLoopRunning) {
-      // v10.31 watchdog: if a tick has been stuck >45s (hanging network), force-unlock
       if (mainLoopStartedAt && Date.now() - mainLoopStartedAt > 45000) {
         isMainLoopRunning = false;
       } else {
@@ -1501,7 +1656,6 @@
       const myEmail = String(getBridgedLeaderEmail() || "").trim().toLowerCase();
       const now = Date.now();
 
-      // Register this active Hurrier Admin feeder with visibility & last real data fetch timestamp
       await firebaseReq("PUT", `/config/feeders/${encodeURIComponent(FEEDER_ID)}`, {
         feederId: FEEDER_ID,
         email: myEmail,
@@ -1511,19 +1665,18 @@
         updatedAt: now
       }).catch(() => {});
 
-      // v10.30: Firebase read failures are no longer disguised as "no dashboard" —
-      // a dead auth bridge now shows an explicit red error badge instead
       let sessionsReadFailed = false;
+      let sessionsReadErr = "";
       const [sessionsRaw, feedersRaw] = await Promise.all([
-        firebaseReq("GET", "/active_sessions").catch(() => {
+        firebaseReq("GET", "/active_sessions").catch((e) => {
           sessionsReadFailed = true;
+          sessionsReadErr = e?.message || "ERR";
           return {};
         }),
         firebaseReq("GET", "/config/feeders").catch(() => ({}))
       ]);
 
       const sessionsObj = sessionsRaw || {};
-      // 35s freshness window (v10.6 parity) — tolerant of background-tab timer throttling
       const activeSessions = Object.values(sessionsObj).filter(
         (s) => s && s.sessionId && now - Number(s.lastSeen || 0) < 35000
       );
@@ -1531,7 +1684,7 @@
       if (sessionsReadFailed) {
         setBadge(
           "#b91c1c",
-          `v${SCRIPT_VERSION} • Firebase Auth Error — Reopen Dashboard Tab & Login`
+          `v${SCRIPT_VERSION} • Firebase Read Error (${sessionsReadErr}) — Refresh Dashboard`
         );
         return;
       }
@@ -1574,7 +1727,6 @@
         });
       }
 
-      // Prioritize healthy (<20s data success) & visible Hurrier tabs for shared employee relay
       activeFeeders.sort((a, b) => {
         const healthDiff = (b.isHealthy ? 1 : 0) - (a.isHealthy ? 1 : 0);
         if (healthDiff !== 0) return healthDiff;
@@ -1587,7 +1739,6 @@
       isRelayLeader = !primaryRelayFeeder || primaryRelayFeeder.feederId === FEEDER_ID;
       isCurrentLeader = true;
 
-      // Only healthy feeders count as active providers for an Admin email; if an Admin's data stalls >20s, Relay Leader takes over
       const healthyFeederEmails = new Set(
         activeFeeders
           .filter((f) => f.isHealthy)
@@ -1600,7 +1751,6 @@
       const isPrimaryForMyEmail =
         !myEmail || sameEmailFeeders.length === 0 || sameEmailFeeders[0].feederId === FEEDER_ID;
 
-      // Target sessions: (1) My own Admin dashboard sessions + (2) View-only or stalled-Admin sessions if I am Relay Leader
       let targetSessions = activeSessions.filter((s) => {
         const sEmail = String(s.email || "").trim().toLowerCase();
         if (myEmail && sEmail === myEmail) {
@@ -1628,10 +1778,6 @@
       latestUnionZoneIds = unionZoneIds;
       latestActiveSessionsSnapshot = activeSessions;
 
-      // v10.32 ANTI-DEADLOCK: sessions exist but nobody is targeted → is the primary actually
-      // publishing bundles? Check the tiny global bundle-feed heartbeat (written after every
-      // successful publish). If it is stale >40s, the primary is a zombie — TAKE OVER instead
-      // of waiting forever. Double-writes to the same bundle path are harmless (last-write-wins).
       let emergencyTakeover = false;
       if (activeSessions.length > 0 && unionZoneIds.length === 0) {
         try {
@@ -1648,8 +1794,6 @@
           isRelayLeader ? "#15803d" : "#0d9488",
           `v${SCRIPT_VERSION} [${isRelayLeader ? "Primary Relay" : "Admin Feeder"}] Waiting for Dashboard...`
         );
-        // v10.30: keep the shared completed archive warm even with 0 viewers,
-        // so a freshly opened dashboard hydrates instantly (sweep self-throttles to 15 min)
         if (isRelayLeader) {
           try {
             const forceReq = await firebaseReq("GET", "/config/completed_force_sync_req");
@@ -1669,7 +1813,7 @@
         latestUnionZoneIds = unionZoneIds;
         setBadge(
           "#b45309",
-          `v${SCRIPT_VERSION} [Emergency Takeover] Primary Silent — Publishing for ${targetSessions.length} Session${targetSessions.length > 1 ? "s" : ""}`
+          `v${SCRIPT_VERSION} [Emergency Takeover] Publishing for ${targetSessions.length} Session${targetSessions.length > 1 ? "s" : ""}`
         );
       }
 
@@ -1681,7 +1825,6 @@
         return;
       }
 
-      // Shared completed archive & range queries run on the Relay Leader (or initially if local map is empty)
       if (isRelayLeader || completedArchiveMap.size === 0) {
         try {
           const forceReq = await firebaseReq("GET", "/config/completed_force_sync_req");
@@ -1721,22 +1864,30 @@
         activeTab: s.activeTab || "Active"
       }));
 
+      const compactQueued = queuedRes.records.map(compactDeliveryRecord);
+      const compactDispatched = dispatchedRes.records.map(compactDeliveryRecord);
+      const compactActive = activeRes.records.map(compactDeliveryRecord);
       const allCompletedList = Array.from(completedArchiveMap.values());
 
+      let lastWriteError = "";
       const writeResults = await Promise.all(
         targetSessions.map(async (sess) => {
           const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
           const zSet = new Set(zIds);
 
-          const sessQueued = queuedRes.records.filter((r) => filterRecordByZones(r, zIds));
-          const sessDispatched = dispatchedRes.records.filter((r) =>
-            filterRecordByZones(r, zIds)
-          );
-          const sessActive = activeRes.records.filter((r) => filterRecordByZones(r, zIds));
-          const sessCompleted = allCompletedList.filter((r) => filterRecordByZones(r, zIds));
+          const sessQueued = compactQueued.filter((r) => filterRecordByZones(r, zIds));
+          const sessDispatched = compactDispatched.filter((r) => filterRecordByZones(r, zIds));
+          const sessActive = compactActive.filter((r) => filterRecordByZones(r, zIds));
           const sessCouriers = couriersData.couriers.filter((c) =>
             zSet.has(Number(c.starting_point_id))
           );
+
+          const lastCompSent = Number(lastCompletedSentAtBySession.get(sess.sessionId) || 0);
+          const shouldIncludeCompleted =
+            allCompletedList.length > 0 &&
+            (lastCompSent === 0 ||
+              lastCompletedSweepAt > lastCompSent ||
+              Date.now() - lastCompSent > 30000);
 
           const bundle = {
             sessionId: sess.sessionId,
@@ -1747,7 +1898,13 @@
               Dispatched: sessDispatched,
               Active: sessActive
             },
-            completedRecords: sessCompleted,
+            ...(shouldIncludeCompleted
+              ? {
+                  completedRecords: allCompletedList.filter((r) =>
+                    filterRecordByZones(r, zIds)
+                  )
+                }
+              : {}),
             completedSyncing: isCompletedSweepRunning,
             completedLastSweepAt: lastCompletedSweepAt,
             couriers: sessCouriers,
@@ -1775,14 +1932,20 @@
             `/session_bundles/${encodeURIComponent(sess.sessionId)}`,
             bundle
           )
-            .then(() => true)
-            .catch(() => false);
+            .then(() => {
+              if (shouldIncludeCompleted) {
+                lastCompletedSentAtBySession.set(sess.sessionId, Date.now());
+              }
+              return true;
+            })
+            .catch((err) => {
+              lastWriteError = err?.message || "ERR";
+              return false;
+            });
           return writeOk;
         })
       );
 
-      // v10.32: health now requires PUBLISHING bundles, not just fetching them —
-      // a feeder whose Firebase writes fail must lose its healthy/primary status so a backup takes over
       const writeOkCount = writeResults.filter(Boolean).length;
       if (writeOkCount > 0) {
         lastDataSuccessAt = Date.now();
@@ -1790,7 +1953,6 @@
           lastDataSuccessAt,
           updatedAt: lastDataSuccessAt
         }).catch(() => {});
-        // Tiny global heartbeat: proof that bundles are actually being published
         firebaseReq("PUT", "/config/bundle_feed_heartbeat", {
           feederId: FEEDER_ID,
           sessions: writeOkCount,
@@ -1801,7 +1963,7 @@
       if (writeOkCount === 0 && targetSessions.length > 0) {
         setBadge(
           "#b91c1c",
-          `v${SCRIPT_VERSION} • Bundle Publish Failed — Firebase Writes Blocked`
+          `v${SCRIPT_VERSION} • Bundle Publish Failed (${lastWriteError || "Write Error"})`
         );
         return;
       }
@@ -1837,7 +1999,6 @@
     }
   }
 
-  // Start main 2-second loop
   setTimeout(mainSyncLoop, 600);
   setInterval(mainSyncLoop, 2000);
 
