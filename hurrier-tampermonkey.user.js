@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.31
-// @description  [v10.31] Network-Hang Protection (15s timeouts + loop watchdog) + Dashboard STALE indicator
+// @version      10.32
+// @description  [v10.32] Anti-Deadlock: Emergency Takeover when Primary silently stops publishing bundles
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -21,7 +21,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "10.31";
+  const SCRIPT_VERSION = "10.32";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1601,7 +1601,7 @@
         !myEmail || sameEmailFeeders.length === 0 || sameEmailFeeders[0].feederId === FEEDER_ID;
 
       // Target sessions: (1) My own Admin dashboard sessions + (2) View-only or stalled-Admin sessions if I am Relay Leader
-      const targetSessions = activeSessions.filter((s) => {
+      let targetSessions = activeSessions.filter((s) => {
         const sEmail = String(s.email || "").trim().toLowerCase();
         if (myEmail && sEmail === myEmail) {
           return isPrimaryForMyEmail;
@@ -1612,30 +1612,41 @@
         return false;
       });
 
-      const unionZoneIdsSet = new Set();
-      for (const s of targetSessions) {
-        if (Array.isArray(s.zoneIds)) {
-          s.zoneIds.forEach((zid) => {
-            const n = Number(zid);
-            if (n > 0) unionZoneIdsSet.add(n);
-          });
+      const buildUnionZones = (sessList) => {
+        const set = new Set();
+        for (const s of sessList) {
+          if (Array.isArray(s.zoneIds)) {
+            s.zoneIds.forEach((zid) => {
+              const n = Number(zid);
+              if (n > 0) set.add(n);
+            });
+          }
         }
-      }
-      const unionZoneIds = Array.from(unionZoneIdsSet);
+        return Array.from(set);
+      };
+      let unionZoneIds = buildUnionZones(targetSessions);
       latestUnionZoneIds = unionZoneIds;
       latestActiveSessionsSnapshot = activeSessions;
 
-      if (activeSessions.length === 0 || unionZoneIds.length === 0) {
-        // v10.30: tell WHY we are waiting — no dashboard at all vs session covered by another feeder
-        const waitLabel =
-          activeSessions.length === 0
-            ? "Waiting for Dashboard..."
-            : isRelayLeader
-            ? "Session Covered by Other Admin"
-            : "Backup • Primary Feeder Covering";
+      // v10.32 ANTI-DEADLOCK: sessions exist but nobody is targeted → is the primary actually
+      // publishing bundles? Check the tiny global bundle-feed heartbeat (written after every
+      // successful publish). If it is stale >40s, the primary is a zombie — TAKE OVER instead
+      // of waiting forever. Double-writes to the same bundle path are harmless (last-write-wins).
+      let emergencyTakeover = false;
+      if (activeSessions.length > 0 && unionZoneIds.length === 0) {
+        try {
+          const hb = await firebaseReq("GET", "/config/bundle_feed_heartbeat");
+          const hbUpdatedAt = Number(hb?.updatedAt || 0);
+          if (!hbUpdatedAt || now - hbUpdatedAt > 40000) emergencyTakeover = true;
+        } catch {
+          emergencyTakeover = true;
+        }
+      }
+
+      if (activeSessions.length === 0) {
         setBadge(
           isRelayLeader ? "#15803d" : "#0d9488",
-          `v${SCRIPT_VERSION} [${isRelayLeader ? "Primary Relay" : "Admin Feeder"}] ${waitLabel}`
+          `v${SCRIPT_VERSION} [${isRelayLeader ? "Primary Relay" : "Admin Feeder"}] Waiting for Dashboard...`
         );
         // v10.30: keep the shared completed archive warm even with 0 viewers,
         // so a freshly opened dashboard hydrates instantly (sweep self-throttles to 15 min)
@@ -1649,6 +1660,24 @@
             sweepCompletedOrdersLast2Hours(false);
           }
         }
+        return;
+      }
+
+      if (emergencyTakeover) {
+        targetSessions = activeSessions.slice();
+        unionZoneIds = buildUnionZones(targetSessions);
+        latestUnionZoneIds = unionZoneIds;
+        setBadge(
+          "#b45309",
+          `v${SCRIPT_VERSION} [Emergency Takeover] Primary Silent — Publishing for ${targetSessions.length} Session${targetSessions.length > 1 ? "s" : ""}`
+        );
+      }
+
+      if (unionZoneIds.length === 0) {
+        setBadge(
+          isRelayLeader ? "#15803d" : "#0d9488",
+          `v${SCRIPT_VERSION} [${isRelayLeader ? "Primary Relay" : "Admin Feeder"}] Sessions Have No Zones`
+        );
         return;
       }
 
@@ -1678,13 +1707,6 @@
         fetchCouriersAndStatsForZones(unionZoneIds)
       ]);
 
-      // Mark real data fetch success timestamp for 20-second health monitoring
-      lastDataSuccessAt = Date.now();
-      firebaseReq("PATCH", `/config/feeders/${encodeURIComponent(FEEDER_ID)}`, {
-        lastDataSuccessAt,
-        updatedAt: lastDataSuccessAt
-      }).catch(() => {});
-
       if (isRelayLeader && couriersData.dynamicZones.length > 0) {
         firebaseReq("PUT", "/config/dynamic_zones_catalog", couriersData.dynamicZones).catch(
           () => {}
@@ -1701,7 +1723,7 @@
 
       const allCompletedList = Array.from(completedArchiveMap.values());
 
-      await Promise.all(
+      const writeResults = await Promise.all(
         targetSessions.map(async (sess) => {
           const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
           const zSet = new Set(zIds);
@@ -1748,13 +1770,41 @@
             activeViewers: activeViewersSummary
           };
 
-          await firebaseReq(
+          const writeOk = await firebaseReq(
             "PUT",
             `/session_bundles/${encodeURIComponent(sess.sessionId)}`,
             bundle
-          ).catch(() => {});
+          )
+            .then(() => true)
+            .catch(() => false);
+          return writeOk;
         })
       );
+
+      // v10.32: health now requires PUBLISHING bundles, not just fetching them —
+      // a feeder whose Firebase writes fail must lose its healthy/primary status so a backup takes over
+      const writeOkCount = writeResults.filter(Boolean).length;
+      if (writeOkCount > 0) {
+        lastDataSuccessAt = Date.now();
+        firebaseReq("PATCH", `/config/feeders/${encodeURIComponent(FEEDER_ID)}`, {
+          lastDataSuccessAt,
+          updatedAt: lastDataSuccessAt
+        }).catch(() => {});
+        // Tiny global heartbeat: proof that bundles are actually being published
+        firebaseReq("PUT", "/config/bundle_feed_heartbeat", {
+          feederId: FEEDER_ID,
+          sessions: writeOkCount,
+          updatedAt: lastDataSuccessAt
+        }).catch(() => {});
+      }
+
+      if (writeOkCount === 0 && targetSessions.length > 0) {
+        setBadge(
+          "#b91c1c",
+          `v${SCRIPT_VERSION} • Bundle Publish Failed — Firebase Writes Blocked`
+        );
+        return;
+      }
 
       if (isRelayLeader) {
         setBadge(
