@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.33
-// @description  [v10.33] Verified Multi-Admin Relay, Compact Bundles & Fast Order Transitions
+// @version      10.34
+// @description  [v10.34] Prevent Hidden Iframe Lock Hijack & Prioritize Active Visible Hurrier Tab
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -16,12 +16,16 @@
 // @connect      raw.githubusercontent.com
 // @connect      eg.me.logisticsbackoffice.com
 // @run-at       document-idle
+// @noframes
 // ==/UserScript==
 
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "10.33";
+  // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
+  if (window.top !== window.self) return;
+
+  const SCRIPT_VERSION = "10.34";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1573,20 +1577,36 @@
   let latestActiveSessionsSnapshot = [];
   const lastCompletedSentAtBySession = new Map();
 
-  function acquireLocalTabLock() {
+  function acquireLocalTabLock(refreshOnlyIfOwned = false) {
     try {
       const now = Date.now();
       const raw = window.localStorage.getItem(LOCAL_LOCK_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && parsed.tabId !== TAB_ID && now - Number(parsed.ts || 0) < 7000) {
-          ownsLocalTabLock = false;
-          return false;
+        if (parsed && parsed.tabId && parsed.tabId !== TAB_ID) {
+          const lockAge = now - Number(parsed.ts || 0);
+          const otherLastOk = Number(parsed.lastOk || 0);
+          const otherStalled = otherLastOk > 0 && now - otherLastOk > 15000;
+          const iAmVisibleOtherHidden = !document.hidden && parsed.isVisible === false;
+          if (lockAge < 9000 && !otherStalled && !iAmVisibleOtherHidden) {
+            ownsLocalTabLock = false;
+            return false;
+          }
         }
       }
-      window.localStorage.setItem(LOCAL_LOCK_KEY, JSON.stringify({ tabId: TAB_ID, ts: now }));
-      ownsLocalTabLock = true;
-      return true;
+      if (!refreshOnlyIfOwned || ownsLocalTabLock) {
+        window.localStorage.setItem(
+          LOCAL_LOCK_KEY,
+          JSON.stringify({
+            tabId: TAB_ID,
+            ts: now,
+            isVisible: !document.hidden,
+            lastOk: lastDataSuccessAt
+          })
+        );
+        ownsLocalTabLock = true;
+      }
+      return ownsLocalTabLock;
     } catch {
       ownsLocalTabLock = true;
       return true;
@@ -1633,13 +1653,16 @@
 
   async function mainSyncLoop() {
     if (isMainLoopRunning) {
+      if (ownsLocalTabLock) {
+        acquireLocalTabLock(true);
+      }
       if (mainLoopStartedAt && Date.now() - mainLoopStartedAt > 45000) {
         isMainLoopRunning = false;
       } else {
         return;
       }
     }
-    if (!acquireLocalTabLock()) {
+    if (!acquireLocalTabLock(false)) {
       setBadge("#64748b", `v${SCRIPT_VERSION} [2nd Tab Standby]`);
       return;
     }
