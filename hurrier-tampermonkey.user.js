@@ -418,7 +418,6 @@
   // 5) SHARED HELPERS, RECORD COMPACTORS & PRIORITY YIELDING
   // ============================================================================
   let priorityUrgentUntil = 0;
-  let isCompletedSweepRunning = false;
 
   function isPriorityUrgentActive() {
     return Date.now() < priorityUrgentUntil;
@@ -511,119 +510,12 @@
     };
   }
 
-  function compactCompletedRecord(rec) {
-    if (!rec || typeof rec !== "object") return rec;
-    const o = rec.order || {};
-    const drop = o.drop_off_address || o.dropoff_address || {};
-    const pd = rec.primary_delivery || {};
-    const pt = rec.primary_delivery_timings || {};
-
-    return {
-      __completed_at_ms: extractRecordCompletedMs(rec),
-      order: {
-        id: o.id,
-        confirmation_number: o.confirmation_number,
-        code: o.code,
-        order_code: o.order_code,
-        vendor_order_number: o.vendor_order_number,
-        vendor_name: o.vendor_name,
-        restaurant_name: o.restaurant_name,
-        vendor_code: o.vendor_code,
-        status: o.status,
-        placed_at: o.placed_at,
-        updated_at: o.updated_at,
-        current_state_transition: o.current_state_transition,
-        total: o.total,
-        order_value: o.order_value,
-        is_preorder: o.is_preorder,
-        is_pre_order: o.is_pre_order,
-        deliveries_dropoff_issues: o.deliveries_dropoff_issues,
-        drop_off_address: {
-          city: drop.city,
-          city_name: drop.city_name,
-          street_address: drop.street_address,
-          starting_points: drop.starting_points || []
-        }
-      },
-      primary_delivery: {
-        courier_name: pd.courier_name,
-        courier_id: pd.courier_id,
-        delivery_distance: pd.delivery_distance
-      },
-      primary_delivery_timings: {
-        accepting_time: pt.accepting_time,
-        vendor_late: pt.vendor_late,
-        courier_late: pt.courier_late,
-        wait_pickup_time: pt.wait_pickup_time,
-        delivery_late: pt.delivery_late,
-        time_in_bag: pt.time_in_bag,
-        total_time: pt.total_time
-      }
-    };
-  }
-
   function buildStartingPointQueryParams(zoneIds) {
     const clean = Array.from(
       new Set((Array.isArray(zoneIds) ? zoneIds : []).map(Number).filter((n) => n > 0))
     );
     if (clean.length === 0) return "";
     return clean.map((id) => `starting_point_id%5B%5D=${encodeURIComponent(id)}`).join("&");
-  }
-
-  function getCairoTodayDateStr() {
-    return new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Africa/Cairo",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit"
-    }).format(new Date());
-  }
-
-  function extractRecordCompletedMs(rec) {
-    if (rec?.__completed_at_ms && Number(rec.__completed_at_ms) > 0) {
-      return Number(rec.__completed_at_ms);
-    }
-    const order = rec?.order || {};
-    const primaryDel = rec?.primary_delivery || {};
-    const timings = rec?.primary_delivery_timings || {};
-
-    const candidates = [
-      primaryDel.completed_at,
-      primaryDel.delivered_at,
-      primaryDel.dropped_off_at,
-      primaryDel.finished_at,
-      timings.completed_at,
-      timings.delivered_at,
-      timings.dropped_off_at,
-      order.current_state_transition,
-      order.completed_at,
-      order.delivered_at,
-      order.dropped_off_at,
-      order.finished_at,
-      rec?.completed_at,
-      rec?.delivered_at,
-      rec?.dropped_off_at
-    ];
-
-    for (const val of candidates) {
-      if (val) {
-        const ms =
-          typeof val === "number" ? (val > 1e12 ? val : val * 1000) : new Date(val).getTime();
-        if (!Number.isNaN(ms) && ms > 946684800000) return ms;
-      }
-    }
-
-    const placedMs = order.placed_at ? new Date(order.placed_at).getTime() : 0;
-    const rawTotalTimeSec = Number(timings.total_time);
-    if (placedMs > 0 && !Number.isNaN(rawTotalTimeSec) && rawTotalTimeSec > 0) {
-      return placedMs + rawTotalTimeSec * 1000;
-    }
-
-    if (order.updated_at) {
-      const updMs = new Date(order.updated_at).getTime();
-      if (!Number.isNaN(updMs) && updMs > 946684800000) return updMs;
-    }
-    return placedMs || 0;
   }
 
   // ============================================================================
@@ -900,337 +792,6 @@
   }
 
   // ============================================================================
-  // 8) SHARED 2H COMPLETED ARCHIVE + CUSTOM RANGE + DIRECT ID LOOKUP
-  // ============================================================================
-  const completedArchiveMap = new Map();
-  let lastCompletedSweepAt = 0;
-
-  async function findLastCompletedPageForDate(dateStr, p1Data = null) {
-    const p1 =
-      p1Data ||
-      (await hurrierGet(
-        `/dispatcher-dashboard/orders/completed?date=${encodeURIComponent(dateStr)}&page=1&per_page=50`
-      ));
-    const explicitTotalCount = Number(
-      p1?.total_count ?? p1?.meta?.total_count ?? p1?.pagination?.total_count ?? 0
-    );
-    const explicitTotalPages = Number(
-      p1?.total_pages ??
-        p1?.meta?.total_pages ??
-        p1?.pagination?.total_pages ??
-        (explicitTotalCount > 0 ? Math.ceil(explicitTotalCount / 50) : 0)
-    );
-    if (explicitTotalPages > 1) return explicitTotalPages;
-
-    const firstRecs = Array.isArray(p1?.records) ? p1.records : [];
-    if (firstRecs.length < 50) return 1;
-
-    let lo = 1;
-    let hi = 64;
-    while (hi <= 32768) {
-      if (isPriorityUrgentActive()) {
-        await waitWhilePriorityUrgent(2200);
-      }
-      const probeRes = await hurrierGet(
-        `/dispatcher-dashboard/orders/completed?date=${encodeURIComponent(
-          dateStr
-        )}&page=${hi}&per_page=50`
-      ).catch(() => ({ records: [] }));
-      const recs = Array.isArray(probeRes?.records) ? probeRes.records : [];
-      if (recs.length === 0) break;
-      lo = hi;
-      if (recs.length < 50) return hi;
-      hi *= 2;
-    }
-
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi + 1) / 2);
-      if (isPriorityUrgentActive()) {
-        await waitWhilePriorityUrgent(2200);
-      }
-      const midRes = await hurrierGet(
-        `/dispatcher-dashboard/orders/completed?date=${encodeURIComponent(
-          dateStr
-        )}&page=${mid}&per_page=50`
-      ).catch(() => ({ records: [] }));
-      const recs = Array.isArray(midRes?.records) ? midRes.records : [];
-      if (recs.length > 0) {
-        lo = mid;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    return lo;
-  }
-
-  async function sweepCompletedOrdersLast2Hours(force = false) {
-    if (isCompletedSweepRunning) return;
-    const now = Date.now();
-    if (!force && lastCompletedSweepAt > 0 && now - lastCompletedSweepAt < 15 * 60 * 1000) {
-      return;
-    }
-    isCompletedSweepRunning = true;
-    try {
-      const todayStr = getCairoTodayDateStr();
-      const cutoff2h = Date.now() - 2 * 3600 * 1000;
-
-      if (isPriorityUrgentActive()) {
-        await waitWhilePriorityUrgent(2200);
-      }
-
-      const p1 = await hurrierGet(
-        `/dispatcher-dashboard/orders/completed?date=${encodeURIComponent(todayStr)}&page=1&per_page=50`
-      );
-      const totalPages = await findLastCompletedPageForDate(todayStr, p1);
-
-      const processPageRecords = (recs) => {
-        let anyInWindow = false;
-        for (const rec of recs) {
-          const compMs = extractRecordCompletedMs(rec);
-          const oid = safeFbKey(rec?.order?.id || rec?.order?.confirmation_number || "");
-          if (oid && compMs >= cutoff2h) {
-            completedArchiveMap.set(oid, compactCompletedRecord(rec));
-            anyInWindow = true;
-          }
-        }
-        return anyInWindow;
-      };
-
-      if (totalPages === 1) {
-        processPageRecords(Array.isArray(p1?.records) ? p1.records : []);
-      } else {
-        let curPage = totalPages;
-        let pagesScanned = 0;
-        while (curPage >= 1 && pagesScanned < 80) {
-          if (isPriorityUrgentActive()) {
-            await waitWhilePriorityUrgent(2200);
-          }
-          const batch = [];
-          for (let p = curPage; p > curPage - 5 && p >= 1; p--) {
-            batch.push(p);
-          }
-          const results = await Promise.all(
-            batch.map((pageNum) =>
-              hurrierGet(
-                `/dispatcher-dashboard/orders/completed?date=${encodeURIComponent(
-                  todayStr
-                )}&page=${pageNum}&per_page=50`
-              ).catch(() => ({ records: [] }))
-            )
-          );
-          let batchHasAnyRecent = false;
-          for (const res of results) {
-            const recs = Array.isArray(res?.records) ? res.records : [];
-            if (processPageRecords(recs)) {
-              batchHasAnyRecent = true;
-            }
-          }
-          pagesScanned += batch.length;
-          curPage -= batch.length;
-          if (!batchHasAnyRecent && pagesScanned >= 10) {
-            break;
-          }
-        }
-      }
-
-      for (const [k, rec] of completedArchiveMap.entries()) {
-        if (extractRecordCompletedMs(rec) < cutoff2h) {
-          completedArchiveMap.delete(k);
-        }
-      }
-
-      lastCompletedSweepAt = Date.now();
-
-      const archivePayload = {};
-      let count = 0;
-      for (const [k, rec] of completedArchiveMap.entries()) {
-        if (count >= 1200) break;
-        archivePayload[k] = rec;
-        count++;
-      }
-      if (count > 0) {
-        await firebaseReq("PUT", "/config/shared_completed_archive", archivePayload).catch(() => {});
-      }
-    } catch {} finally {
-      isCompletedSweepRunning = false;
-    }
-  }
-
-  const processedRangeReqIds = new Set();
-  async function processCustomCompletedRangeRequests() {
-    try {
-      const reqs = await firebaseReq("GET", "/config/completed_range_reqs");
-      if (!reqs || typeof reqs !== "object") return;
-      for (const [sessKey, req] of Object.entries(reqs)) {
-        if (!req || !req.reqId || processedRangeReqIds.has(req.reqId)) continue;
-        processedRangeReqIds.add(req.reqId);
-
-        const { reqId, sessionId, dateStr, fromMs, toMs } = req;
-        const totalPages = await findLastCompletedPageForDate(dateStr);
-
-        let lo = 1;
-        let hi = totalPages;
-        let pivotPage = totalPages;
-        while (lo <= hi) {
-          const mid = Math.floor((lo + hi) / 2);
-          const midRes = await hurrierGet(
-            `/dispatcher-dashboard/orders/completed?date=${encodeURIComponent(
-              dateStr
-            )}&page=${mid}&per_page=50`
-          ).catch(() => ({ records: [] }));
-          const recs = Array.isArray(midRes?.records) ? midRes.records : [];
-          if (recs.length === 0) {
-            hi = mid - 1;
-            continue;
-          }
-          const firstMs = extractRecordCompletedMs(recs[0]);
-          const lastMs = extractRecordCompletedMs(recs[recs.length - 1]);
-          pivotPage = mid;
-          if (lastMs < fromMs) {
-            lo = mid + 1;
-          } else if (firstMs > toMs) {
-            hi = mid - 1;
-          } else {
-            break;
-          }
-        }
-
-        const startP = Math.max(1, pivotPage - 6);
-        const endP = Math.min(totalPages, pivotPage + 6);
-        const pagesToFetch = [];
-        for (let p = startP; p <= endP; p++) pagesToFetch.push(p);
-
-        const matchedRecords = [];
-        const seenIds = new Set();
-        for (let i = 0; i < pagesToFetch.length; i += 4) {
-          const chunk = pagesToFetch.slice(i, i + 4);
-          const batchRes = await Promise.all(
-            chunk.map((p) =>
-              hurrierGet(
-                `/dispatcher-dashboard/orders/completed?date=${encodeURIComponent(
-                  dateStr
-                )}&page=${p}&per_page=50`
-              ).catch(() => ({ records: [] }))
-            )
-          );
-          for (const res of batchRes) {
-            const recs = Array.isArray(res?.records) ? res.records : [];
-            for (const r of recs) {
-              const ms = extractRecordCompletedMs(r);
-              if (ms >= fromMs && ms <= toMs) {
-                const oid = String(r?.order?.id || r?.order?.confirmation_number || "");
-                if (oid && !seenIds.has(oid)) {
-                  seenIds.add(oid);
-                  matchedRecords.push(compactCompletedRecord(r));
-                }
-              }
-            }
-          }
-        }
-
-        await firebaseReq("PUT", `/session_bundles/comp_range_${encodeURIComponent(sessionId)}`, {
-          reqId,
-          records: matchedRecords,
-          updatedAt: Date.now()
-        });
-        await firebaseReq(
-          "DELETE",
-          `/config/completed_range_reqs/${encodeURIComponent(sessKey)}`
-        ).catch(() => {});
-      }
-    } catch {}
-  }
-
-  const processedCompletedIdReqs = new Map();
-  async function processCompletedIdLookupRequests() {
-    try {
-      const reqs = await firebaseReq("GET", "/config/completed_id_reqs");
-      if (!reqs || typeof reqs !== "object") return;
-      for (const [key, req] of Object.entries(reqs)) {
-        const cleanCode = String(req?.code || key || "").trim();
-        const reqAt = Number(req?.requestedAt || 0);
-        if (!cleanCode) continue;
-        if (processedCompletedIdReqs.get(cleanCode) === reqAt) continue;
-        processedCompletedIdReqs.set(cleanCode, reqAt);
-
-        const safeLookupKey = safeFbKey(cleanCode);
-
-        for (const rec of completedArchiveMap.values()) {
-          const o = rec?.order || {};
-          if (
-            String(o.confirmation_number || "") === cleanCode ||
-            String(o.id || "") === cleanCode ||
-            String(o.order_code || "").endsWith(cleanCode)
-          ) {
-            await firebaseReq("PUT", `/session_bundles/comp_id_${encodeURIComponent(safeLookupKey)}`, {
-              code: cleanCode,
-              found: true,
-              status: String(o.status || "completed").toLowerCase(),
-              record: rec,
-              updatedAt: Date.now()
-            });
-            await firebaseReq(
-              "DELETE",
-              `/config/completed_id_reqs/${encodeURIComponent(key)}`
-            ).catch(() => {});
-            return;
-          }
-        }
-
-        let foundOrder = null;
-        for (const cTry of [cleanCode, `HF_EG${cleanCode}`]) {
-          try {
-            const det = await hurrierGet(
-              `/dispatcher-dashboard/orders/detail?code=${encodeURIComponent(cTry)}`
-            );
-            const oObj = det?.order || det;
-            if (oObj && (oObj.id || oObj.code || oObj.order_code)) {
-              foundOrder = oObj;
-              break;
-            }
-          } catch {}
-        }
-
-        if (foundOrder) {
-          const wrappedRec = {
-            order: {
-              ...foundOrder,
-              confirmation_number: foundOrder.code || cleanCode,
-              total: foundOrder.order_value ?? foundOrder.total,
-              vendor_name: foundOrder.vendor?.vendor_name || foundOrder.restaurant_name,
-              vendor_code: foundOrder.vendor?.vendor_code,
-              vendor_order_number: foundOrder.vendor?.vendor_order_number,
-              customer_name: foundOrder.customer?.customer_name
-            },
-            primary_delivery: {
-              courier_name: foundOrder.assigned_couriers?.[0]?.name || "-",
-              courier_id: foundOrder.assigned_couriers?.[0]?.id || ""
-            }
-          };
-          await firebaseReq("PUT", `/session_bundles/comp_id_${encodeURIComponent(safeLookupKey)}`, {
-            code: cleanCode,
-            found: true,
-            status: String(foundOrder.status || "completed").toLowerCase(),
-            record: compactCompletedRecord(wrappedRec),
-            updatedAt: Date.now()
-          });
-        } else {
-          await firebaseReq("PUT", `/session_bundles/comp_id_${encodeURIComponent(safeLookupKey)}`, {
-            code: cleanCode,
-            found: false,
-            status: "not_found",
-            updatedAt: Date.now()
-          });
-        }
-        await firebaseReq(
-          "DELETE",
-          `/config/completed_id_reqs/${encodeURIComponent(key)}`
-        ).catch(() => {});
-      }
-    } catch {}
-  }
-
-  // ============================================================================
   // 9) ULTRA-FAST ON-DEMAND ORDER DETAILS, DELIVERIES (TRANSITIONS) & COURIER
   // ============================================================================
   function isValidOrderObj(d) {
@@ -1348,18 +909,44 @@
               return null;
             };
 
-            const [existingCached, detRes, delRes] = await Promise.allSettled([
-              firebaseReq("GET", `/order_details/${encodeURIComponent(safeCodeKey)}`).catch(() => null),
-              fetchOrderDetailAnyId(),
-              fetchOrderDeliveriesAnyId()
-            ]);
+            // Both requests are started together (they're independent Hurrier API calls),
+            // but we no longer wait for both before writing anything: whichever resolves
+            // first — normally the deliveries/transitions log, which Mahmoud wants shown
+            // first — gets written to Firebase immediately as its own partial update, so
+            // the dashboard can render the movement log before the rest of the modal
+            // arrives, instead of the whole modal waiting on everything together.
+            const existingCachedPromise = firebaseReq(
+              "GET",
+              `/order_details/${encodeURIComponent(safeCodeKey)}`
+            ).catch(() => null);
+            const deliveriesPromise = fetchOrderDeliveriesAnyId().catch(() => null);
+            const detailPromise = fetchOrderDetailAnyId().catch(() => null);
 
-            const prevEntry =
-              existingCached.status === "fulfilled" && existingCached.value
-                ? existingCached.value
-                : {};
-            const freshDetail = detRes.status === "fulfilled" ? detRes.value : null;
-            let freshDeliveries = delRes.status === "fulfilled" ? delRes.value : null;
+            const prevEntry = (await existingCachedPromise) || {};
+
+            // 1) Deliveries / full movement log — highest priority, write the instant
+            // it's ready rather than waiting on order detail too.
+            let freshDeliveries = await deliveriesPromise;
+            if (freshDeliveries) {
+              const earlyList = extractDeliveriesList(freshDeliveries);
+              const earlyHasDeliveries = earlyList.some(
+                (d) => Array.isArray(d?.transitions) && d.transitions.length > 0
+              );
+              firebaseReq("PUT", `/order_details/${encodeURIComponent(safeCodeKey)}`, {
+                code,
+                detail: prevEntry.detail || null,
+                deliveries: freshDeliveries,
+                deliveriesFetched: Boolean(earlyHasDeliveries),
+                notFound: false,
+                notes: prevEntry.notes || { dispatcher_notes: [] },
+                updatedAt: Date.now()
+              }).catch(() => {});
+            }
+
+            // 2) Order detail — rider/courier, customer, order items, time checks and
+            // important details all come back in this single response, so they
+            // necessarily arrive together as one group right after the movement log.
+            const freshDetail = await detailPromise;
 
             const embeddedDeliveries =
               freshDetail?.deliveries || freshDetail?.order?.deliveries || null;
@@ -1588,7 +1175,6 @@
   let lastDataSuccessAt = 0;
   let latestUnionZoneIds = [];
   let latestActiveSessionsSnapshot = [];
-  const lastCompletedSentAtBySession = new Map();
 
   // Couriers/zoneStats change far less often than live order queues, and fetching them
   // for every zone on every 2s tick was the single heaviest part of each cycle when many
@@ -1846,16 +1432,6 @@
           isRelayLeader ? "#15803d" : "#0d9488",
           `v${SCRIPT_VERSION} [${isRelayLeader ? "Primary Relay" : "Admin Feeder"}] Waiting for Dashboard...`
         );
-        if (isRelayLeader) {
-          try {
-            const forceReq = await firebaseReq("GET", "/config/completed_force_sync_req");
-            sweepCompletedOrdersLast2Hours(
-              !!(forceReq && Number(forceReq.requestedAt || 0) > lastCompletedSweepAt)
-            );
-          } catch {
-            sweepCompletedOrdersLast2Hours(false);
-          }
-        }
         return;
       }
 
@@ -1877,49 +1453,6 @@
         return;
       }
 
-      if (isRelayLeader || completedArchiveMap.size === 0) {
-        try {
-          const forceReq = await firebaseReq("GET", "/config/completed_force_sync_req");
-          if (forceReq && Number(forceReq.requestedAt || 0) > lastCompletedSweepAt) {
-            sweepCompletedOrdersLast2Hours(true);
-          } else {
-            sweepCompletedOrdersLast2Hours(false);
-          }
-        } catch {
-          sweepCompletedOrdersLast2Hours(false);
-        }
-      }
-
-      if (isRelayLeader) {
-        processCustomCompletedRangeRequests().catch(() => {});
-        processCompletedIdLookupRequests().catch(() => {});
-      }
-
-      const unionZonesKey = unionZoneIds.slice().sort((a, b) => a - b).join(",");
-      const shouldRefreshCouriers =
-        unionZonesKey !== cachedCouriersZonesKey ||
-        Date.now() - cachedCouriersAt > COURIERS_REFRESH_INTERVAL_MS;
-
-      const [queuedRes, dispatchedRes, activeRes, couriersData] = await Promise.all([
-        fetchAllPagesForDeliveryStatus("queued", unionZoneIds),
-        fetchAllPagesForDeliveryStatus("dispatched", unionZoneIds),
-        fetchAllPagesForDeliveryStatus("active", unionZoneIds),
-        shouldRefreshCouriers
-          ? fetchCouriersAndStatsForZones(unionZoneIds).then((res) => {
-              cachedCouriersResult = res;
-              cachedCouriersZonesKey = unionZonesKey;
-              cachedCouriersAt = Date.now();
-              return res;
-            })
-          : Promise.resolve(cachedCouriersResult)
-      ]);
-
-      if (isRelayLeader && couriersData.dynamicZones.length > 0) {
-        firebaseReq("PUT", "/config/dynamic_zones_catalog", couriersData.dynamicZones).catch(
-          () => {}
-        );
-      }
-
       const activeViewersSummary = activeSessions.map((s) => ({
         sessionId: s.sessionId,
         email: s.email || "",
@@ -1928,91 +1461,114 @@
         activeTab: s.activeTab || "Active"
       }));
 
-      const compactQueued = queuedRes.records.map(compactDeliveryRecord);
-      const compactDispatched = dispatchedRes.records.map(compactDeliveryRecord);
-      const compactActive = activeRes.records.map(compactDeliveryRecord);
-      const allCompletedList = Array.from(completedArchiveMap.values());
+      // One-time, non-blocking cleanup of the old Completed Orders fields that pre-v10.35
+      // cycles used to PUT as part of the whole bundle. We now only PATCH the slices below,
+      // so old fields are never naturally overwritten — explicitly null them out instead.
+      for (const sess of targetSessions) {
+        firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
+          completedRecords: null,
+          completedSyncing: null,
+          completedLastSweepAt: null
+        }).catch(() => {});
+      }
 
+      // --- Priority-ordered, progressive fetch & write --------------------------------
+      // Fetched and written one status at a time, in priority order (Active first since
+      // that's what dispatchers watch moment-to-moment, then Dispatched, then Queued, then
+      // Couriers last). Each round PATCHes only its own slice of every session's bundle —
+      // Firebase's multi-path update leaves the other slices (and any already-written
+      // rounds) untouched — so the Active tab can refresh and reach the dashboard without
+      // waiting on Dispatched/Queued/Couriers to finish fetching first.
       let lastWriteError = "";
-      const writeResults = await Promise.all(
-        targetSessions.map(async (sess) => {
+      let writeOkCount = 0;
+
+      const writeStatusSlice = async (statusKey, res) => {
+        const compact = res.records.map(compactDeliveryRecord);
+        const results = await Promise.all(
+          targetSessions.map((sess) => {
+            const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
+            const sessRecords = compact.filter((r) => filterRecordByZones(r, zIds));
+            return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
+              sessionId: sess.sessionId,
+              scriptVersion: SCRIPT_VERSION,
+              updatedAt: Date.now(),
+              cycleStartedAt: mainLoopStartedAt,
+              cycleDurationMs: Date.now() - mainLoopStartedAt,
+              [`tabRecords/${statusKey}`]: sessRecords,
+              [`counts/${statusKey}`]: sessRecords.length,
+              [`serverTotals/${statusKey}`]: res.serverTotal,
+              [`fetchedTotals/${statusKey}`]: res.records.length,
+              activeViewers: activeViewersSummary
+            })
+              .then(() => true)
+              .catch((err) => {
+                lastWriteError = err?.message || "ERR";
+                return false;
+              });
+          })
+        );
+        const okCount = results.filter(Boolean).length;
+        writeOkCount = Math.max(writeOkCount, okCount);
+      };
+
+      // 1) Active — highest priority
+      const activeRes = await fetchAllPagesForDeliveryStatus("active", unionZoneIds);
+      await writeStatusSlice("Active", activeRes);
+
+      // 2) Dispatched
+      const dispatchedRes = await fetchAllPagesForDeliveryStatus("dispatched", unionZoneIds);
+      await writeStatusSlice("Dispatched", dispatchedRes);
+
+      // 3) Queued
+      const queuedRes = await fetchAllPagesForDeliveryStatus("queued", unionZoneIds);
+      await writeStatusSlice("Queued", queuedRes);
+
+      // 4) Couriers / zoneStats — lowest priority, and cached across cycles (see above)
+      const unionZonesKey = unionZoneIds.slice().sort((a, b) => a - b).join(",");
+      const shouldRefreshCouriers =
+        unionZonesKey !== cachedCouriersZonesKey ||
+        Date.now() - cachedCouriersAt > COURIERS_REFRESH_INTERVAL_MS;
+      const couriersData = shouldRefreshCouriers
+        ? await fetchCouriersAndStatsForZones(unionZoneIds).then((res) => {
+            cachedCouriersResult = res;
+            cachedCouriersZonesKey = unionZonesKey;
+            cachedCouriersAt = Date.now();
+            return res;
+          })
+        : cachedCouriersResult;
+
+      if (isRelayLeader && couriersData.dynamicZones.length > 0) {
+        firebaseReq("PUT", "/config/dynamic_zones_catalog", couriersData.dynamicZones).catch(
+          () => {}
+        );
+      }
+
+      const courierWriteResults = await Promise.all(
+        targetSessions.map((sess) => {
           const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
           const zSet = new Set(zIds);
-
-          const sessQueued = compactQueued.filter((r) => filterRecordByZones(r, zIds));
-          const sessDispatched = compactDispatched.filter((r) => filterRecordByZones(r, zIds));
-          const sessActive = compactActive.filter((r) => filterRecordByZones(r, zIds));
           const sessCouriers = couriersData.couriers.filter((c) =>
             zSet.has(Number(c.starting_point_id))
           );
-
-          const lastCompSent = Number(lastCompletedSentAtBySession.get(sess.sessionId) || 0);
-          const shouldIncludeCompleted =
-            allCompletedList.length > 0 &&
-            (lastCompSent === 0 ||
-              lastCompletedSweepAt > lastCompSent ||
-              Date.now() - lastCompSent > 30000);
-
-          const bundle = {
+          return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
             sessionId: sess.sessionId,
             scriptVersion: SCRIPT_VERSION,
             updatedAt: Date.now(),
             cycleStartedAt: mainLoopStartedAt,
             cycleDurationMs: Date.now() - mainLoopStartedAt,
-            tabRecords: {
-              Queued: sessQueued,
-              Dispatched: sessDispatched,
-              Active: sessActive
-            },
-            ...(shouldIncludeCompleted
-              ? {
-                  completedRecords: allCompletedList.filter((r) =>
-                    filterRecordByZones(r, zIds)
-                  )
-                }
-              : {}),
-            completedSyncing: isCompletedSweepRunning,
-            completedLastSweepAt: lastCompletedSweepAt,
             couriers: sessCouriers,
             zoneStats: couriersData.zoneStats,
-            counts: {
-              Queued: sessQueued.length,
-              Dispatched: sessDispatched.length,
-              Active: sessActive.length
-            },
-            serverTotals: {
-              Queued: queuedRes.serverTotal,
-              Dispatched: dispatchedRes.serverTotal,
-              Active: activeRes.serverTotal
-            },
-            fetchedTotals: {
-              Queued: queuedRes.records.length,
-              Dispatched: dispatchedRes.records.length,
-              Active: activeRes.records.length
-            },
             activeViewers: activeViewersSummary
-          };
-
-          const writeOk = await firebaseReq(
-            "PUT",
-            `/session_bundles/${encodeURIComponent(sess.sessionId)}`,
-            bundle
-          )
-            .then(() => {
-              if (shouldIncludeCompleted) {
-                lastCompletedSentAtBySession.set(sess.sessionId, Date.now());
-              }
-              return true;
-            })
+          })
+            .then(() => true)
             .catch((err) => {
               lastWriteError = err?.message || "ERR";
               return false;
             });
-          return writeOk;
         })
       );
+      writeOkCount = Math.max(writeOkCount, courierWriteResults.filter(Boolean).length);
 
-      const writeOkCount = writeResults.filter(Boolean).length;
       if (writeOkCount > 0) {
         lastDataSuccessAt = Date.now();
         firebaseReq("PATCH", `/config/feeders/${encodeURIComponent(FEEDER_ID)}`, {
