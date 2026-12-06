@@ -294,11 +294,12 @@
 
     const SIDEBAR_ITEMS = [
       { id: "Dashboard", label: "Dashboard" },
-      { id: "Active Couriers", label: "Active Couriers" },
-      { id: "Queued", label: "Queued" },
-      { id: "Dispatched", label: "Dispatched" },
       { id: "Active", label: "Active" },
-      { id: "Completed", label: "Completed Orders" }
+      { id: "Dispatched", label: "Dispatched" },
+      { id: "Queued", label: "Queued" },
+      { id: "Active Couriers", label: "Active Couriers" }
+      // "Completed" (Completed Orders) tab removed per Mahmoud's request — the feeder no
+      // longer runs the heavy 2h completed-orders sweep, so this tab would never get data.
     ];
 
     const DELIVERY_STATUS_PILL_STYLES = {
@@ -1349,6 +1350,11 @@
         hasTransitionsLoaded: Boolean(
           rawDeliveries.length > 0 || cachedEntry?.deliveriesFetched || cachedEntry?.notFound
         ),
+        // The feeder now writes the deliveries/transitions slice before order detail is
+        // ready, so isLoadedFromApi (which also flips true from deliveries alone) can no
+        // longer stand in for "detail/notes are in" — sections that specifically depend on
+        // the detail response (Notes) should check this instead.
+        hasDetailLoaded: Boolean(hasValidDetailObj || cachedEntry?.notFound),
         isNotFound: Boolean(cachedEntry?.notFound && !hasValidDetailObj && rawDeliveries.length === 0),
         status,
         statusSinceStr,
@@ -2581,14 +2587,11 @@
         [knownCouriersMeta, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]
       );
 
-      const handleJumpToCompletedOrderSearch = useCallback((q) => {
-        const clean = String(q || "").trim();
-        setActiveTab("Completed");
-        setCompletedFilterMode("rolling");
-        setCompletedHoursWindow(2);
-        setCompletedSearchQuery(clean);
-        setCompletedPage(1);
-      }, []);
+      // Completed Orders (tab, 2h sweep, and this search shortcut) was removed per Mahmoud's
+      // request — the feeder no longer fetches/writes any completed-order data, so jumping
+      // to that tab would only show an empty screen stuck "loading" forever. Left as a no-op
+      // (rather than deleting every button that calls it) to avoid touching unrelated JSX.
+      const handleJumpToCompletedOrderSearch = useCallback(() => {}, []);
 
       const handleForceRefreshCompletedArchive = useCallback(async () => {
         setIsCompletedLoading(true);
@@ -4541,7 +4544,7 @@
                       <div>
                         لا توجد أوردرات في قسم <span className="font-semibold">{activeTab}</span> للزونات والفلاتر المختارة حالياً.
                       </div>
-                      {searchQuery.trim() && (
+                      {false && searchQuery.trim() && (
                         <button
                           type="button"
                           onClick={() => handleJumpToCompletedOrderSearch(searchQuery)}
@@ -4770,7 +4773,7 @@
                             <div>
                               لا توجد أوردرات في قسم <span className="font-semibold">{activeTab}</span> للزونات والفلاتر المختارة حالياً.
                             </div>
-                            {searchQuery.trim() && (
+                            {false && searchQuery.trim() && (
                               <button
                                 type="button"
                                 onClick={() => handleJumpToCompletedOrderSearch(searchQuery)}
@@ -5958,7 +5961,7 @@
                   </button>
                 )}
 
-                {searchQuery.trim() && activeTab !== "Completed" && (
+                {false && searchQuery.trim() && activeTab !== "Completed" && (
                   <button
                     type="button"
                     onClick={() => handleJumpToCompletedOrderSearch(searchQuery)}
@@ -6430,7 +6433,7 @@
                             `(${selectedOrderFullView.dispatcherNotes.length})`}
                         </h3>
                       </div>
-                      {!selectedOrderFullView.isLoadedFromApi && (
+                      {!selectedOrderFullView.hasDetailLoaded && (
                         <span className="text-xs font-semibold text-amber-800 animate-pulse">
                           ⏳ جاري فحص الملاحظات...
                         </span>
