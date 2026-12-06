@@ -1175,6 +1175,13 @@
   let lastDataSuccessAt = 0;
   let latestUnionZoneIds = [];
   let latestActiveSessionsSnapshot = [];
+  // Reported in every bundle write instead of the live Date.now()-mainLoopStartedAt: that
+  // live value restarts near 0 at the beginning of every new cycle (Active round writes
+  // first), so the dashboard's "feeder busy" message kept flickering off and restarting its
+  // count instead of showing one steady number. This holds the PREVIOUS fully-completed
+  // cycle's total duration, which only changes once per cycle, right at the end of it —
+  // so it stays constant and readable throughout the whole following cycle.
+  let lastCompletedCycleDurationMs = 0;
 
   // Couriers/zoneStats change far less often than live order queues, and fetching them
   // for every zone on every 2s tick was the single heaviest part of each cycle when many
@@ -1493,7 +1500,7 @@
               scriptVersion: SCRIPT_VERSION,
               updatedAt: Date.now(),
               cycleStartedAt: mainLoopStartedAt,
-              cycleDurationMs: Date.now() - mainLoopStartedAt,
+              cycleDurationMs: lastCompletedCycleDurationMs,
               [`tabRecords/${statusKey}`]: sessRecords,
               [`counts/${statusKey}`]: sessRecords.length,
               [`serverTotals/${statusKey}`]: res.serverTotal,
@@ -1543,6 +1550,12 @@
         );
       }
 
+      // This is the true end of the cycle (couriers is the last round) — lock in the real
+      // total now, so it reports correctly here and then stays steady through the writes
+      // of the entire next cycle, instead of flickering back toward 0 at the next Active
+      // round and climbing again.
+      lastCompletedCycleDurationMs = Date.now() - mainLoopStartedAt;
+
       const courierWriteResults = await Promise.all(
         targetSessions.map((sess) => {
           const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
@@ -1555,7 +1568,7 @@
             scriptVersion: SCRIPT_VERSION,
             updatedAt: Date.now(),
             cycleStartedAt: mainLoopStartedAt,
-            cycleDurationMs: Date.now() - mainLoopStartedAt,
+            cycleDurationMs: lastCompletedCycleDurationMs,
             couriers: sessCouriers,
             zoneStats: couriersData.zoneStats,
             activeViewers: activeViewersSummary
