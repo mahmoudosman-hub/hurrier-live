@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.34
-// @description  [v10.34] Prevent Hidden Iframe Lock Hijack & Prioritize Active Visible Hurrier Tab
+// @version      10.35
+// @description  [v10.35] Progressive bundle writes, cached courier refresh, cycle-time diagnostics & faster tab failover
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.34";
+  const SCRIPT_VERSION = "10.35";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1567,8 +1567,21 @@
   const TAB_ID = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const FEEDER_ID = `feeder_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const FEEDER_STARTED_AT = Date.now();
-  const STALE_DATA_FAILOVER_MS = 20000;
+  // How long a feeder is still trusted as "healthy" after its last successful write before
+  // another feeder (e.g. a second admin's Hurrier tab) takes over its sessions. Lowered from
+  // 20000ms — that window meant a feeder whose tab had already been closed/navigated away
+  // could still be picked as the leader for up to 20s, during which nothing got refreshed.
+  const STALE_DATA_FAILOVER_MS = 10000;
   const LOCAL_LOCK_KEY = "hurrier_live_sync_local_tab_lock";
+  // How fresh the lock's timestamp must be to be respected, how long since the lock
+  // owner's last successful Firebase write before it's considered stalled, and how often
+  // a dedicated heartbeat (independent of the heavier mainSyncLoop) refreshes it. Lowered
+  // from the previous 9000/15000ms so a second Hurrier tab in the same browser takes over
+  // within a few seconds of the active tab being closed or navigated away, instead of up
+  // to ~9-15s of "errors"/no feeder while switching between tabs.
+  const LOCAL_LOCK_FRESH_MS = 4000;
+  const LOCAL_LOCK_STALLED_MS = 7000;
+  const LOCAL_LOCK_HEARTBEAT_MS = 1200;
   let ownsLocalTabLock = true;
   let isCurrentLeader = true;
   let isRelayLeader = true;
@@ -1576,6 +1589,16 @@
   let latestUnionZoneIds = [];
   let latestActiveSessionsSnapshot = [];
   const lastCompletedSentAtBySession = new Map();
+
+  // Couriers/zoneStats change far less often than live order queues, and fetching them
+  // for every zone on every 2s tick was the single heaviest part of each cycle when many
+  // zones are selected. Cache the result and only refetch every COURIERS_REFRESH_INTERVAL_MS
+  // (or immediately if the set of zones being served changes), freeing most cycles to focus
+  // purely on Queued/Dispatched/Active — which is what actually needs to stay near-live.
+  const COURIERS_REFRESH_INTERVAL_MS = 6000;
+  let cachedCouriersResult = { couriers: [], zoneStats: [], dynamicZones: [] };
+  let cachedCouriersZonesKey = "";
+  let cachedCouriersAt = 0;
 
   function acquireLocalTabLock(refreshOnlyIfOwned = false) {
     try {
@@ -1586,9 +1609,9 @@
         if (parsed && parsed.tabId && parsed.tabId !== TAB_ID) {
           const lockAge = now - Number(parsed.ts || 0);
           const otherLastOk = Number(parsed.lastOk || 0);
-          const otherStalled = otherLastOk > 0 && now - otherLastOk > 15000;
+          const otherStalled = otherLastOk > 0 && now - otherLastOk > LOCAL_LOCK_STALLED_MS;
           const iAmVisibleOtherHidden = !document.hidden && parsed.isVisible === false;
-          if (lockAge < 9000 && !otherStalled && !iAmVisibleOtherHidden) {
+          if (lockAge < LOCAL_LOCK_FRESH_MS && !otherStalled && !iAmVisibleOtherHidden) {
             ownsLocalTabLock = false;
             return false;
           }
@@ -1613,7 +1636,7 @@
     }
   }
 
-  window.addEventListener("beforeunload", () => {
+  function releaseThisTabLockAndFeeder() {
     try {
       const raw = window.localStorage.getItem(LOCAL_LOCK_KEY);
       if (raw) {
@@ -1626,7 +1649,13 @@
     try {
       firebaseReq("DELETE", `/config/feeders/${encodeURIComponent(FEEDER_ID)}`).catch(() => {});
     } catch {}
-  });
+  }
+
+  // beforeunload is not fired reliably for every way a tab can go away (e.g. a backgrounded
+  // tab discarded by Chrome to save memory, or bfcache navigations). pagehide fires in more
+  // of those cases, so register both — releaseThisTabLockAndFeeder() is idempotent either way.
+  window.addEventListener("beforeunload", releaseThisTabLockAndFeeder);
+  window.addEventListener("pagehide", releaseThisTabLockAndFeeder);
 
   function filterRecordByZones(rec, targetZoneIds) {
     if (!Array.isArray(targetZoneIds) || targetZoneIds.length === 0) return true;
@@ -1866,11 +1895,23 @@
         processCompletedIdLookupRequests().catch(() => {});
       }
 
+      const unionZonesKey = unionZoneIds.slice().sort((a, b) => a - b).join(",");
+      const shouldRefreshCouriers =
+        unionZonesKey !== cachedCouriersZonesKey ||
+        Date.now() - cachedCouriersAt > COURIERS_REFRESH_INTERVAL_MS;
+
       const [queuedRes, dispatchedRes, activeRes, couriersData] = await Promise.all([
         fetchAllPagesForDeliveryStatus("queued", unionZoneIds),
         fetchAllPagesForDeliveryStatus("dispatched", unionZoneIds),
         fetchAllPagesForDeliveryStatus("active", unionZoneIds),
-        fetchCouriersAndStatsForZones(unionZoneIds)
+        shouldRefreshCouriers
+          ? fetchCouriersAndStatsForZones(unionZoneIds).then((res) => {
+              cachedCouriersResult = res;
+              cachedCouriersZonesKey = unionZonesKey;
+              cachedCouriersAt = Date.now();
+              return res;
+            })
+          : Promise.resolve(cachedCouriersResult)
       ]);
 
       if (isRelayLeader && couriersData.dynamicZones.length > 0) {
@@ -1916,6 +1957,8 @@
             sessionId: sess.sessionId,
             scriptVersion: SCRIPT_VERSION,
             updatedAt: Date.now(),
+            cycleStartedAt: mainLoopStartedAt,
+            cycleDurationMs: Date.now() - mainLoopStartedAt,
             tabRecords: {
               Queued: sessQueued,
               Dispatched: sessDispatched,
@@ -1991,17 +2034,18 @@
         return;
       }
 
+      const cycleSecLabel = `${(Math.max(0, Date.now() - mainLoopStartedAt) / 1000).toFixed(1)}s`;
       if (isRelayLeader) {
         setBadge(
           "#15803d",
-          `v${SCRIPT_VERSION} [Primary Relay] Live (2s) • ${activeFeeders.length} Admin${
+          `v${SCRIPT_VERSION} [Primary Relay] Live (cycle ${cycleSecLabel}) • ${activeFeeders.length} Admin${
             activeFeeders.length > 1 ? "s" : ""
           } • ${activeSessions.length} Viewers • ${activeRes.records.length} Act`
         );
       } else {
         setBadge(
           "#0d9488",
-          `v${SCRIPT_VERSION} [Active Admin Feeder] Live (2s) • ${targetSessions.length} Tab${
+          `v${SCRIPT_VERSION} [Active Admin Feeder] Live (cycle ${cycleSecLabel}) • ${targetSessions.length} Tab${
             targetSessions.length > 1 ? "s" : ""
           } • ${activeRes.records.length} Act`
         );
@@ -2024,6 +2068,14 @@
 
   setTimeout(mainSyncLoop, 600);
   setInterval(mainSyncLoop, 2000);
+
+  // Dedicated lock heartbeat: refreshes the owned lock's timestamp on its own fast,
+  // steady cadence so a slow mainSyncLoop cycle (e.g. many zones under heavy load) never
+  // makes the lock *look* stale to a sibling tab. Only ever refreshes a lock this tab
+  // already owns — it never attempts to acquire the lock from here.
+  setInterval(() => {
+    if (ownsLocalTabLock) acquireLocalTabLock(true);
+  }, LOCAL_LOCK_HEARTBEAT_MS);
 
   // Dedicated 120ms Fast-Lane for On-Demand Order Details, Notes, Courier Profiles & Searches
   let isFastOnDemandRunning = false;
