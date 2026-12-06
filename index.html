@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.33 -->
+<!-- Hurrier Live Operations Dashboard v10.34 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.33</title>
+  <title>Hurrier Live Operations Dashboard v10.34</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,14 +38,14 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.33...
+      Loading Hurrier Live Operations Dashboard v10.34...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.33";
+    const APP_VERSION = "10.34";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -1621,6 +1621,7 @@
       const [lastSyncTime, setLastSyncTime] = useState("-");
       const [lastBundleUpdatedAt, setLastBundleUpdatedAt] = useState(0);
       const [bundleAgeSeconds, setBundleAgeSeconds] = useState(0);
+      const [lastCycleDurationMs, setLastCycleDurationMs] = useState(0);
       useEffect(() => {
         const t = setInterval(() => {
           setBundleAgeSeconds(
@@ -1634,6 +1635,10 @@
         bundleAgeSeconds >= 60
           ? `STALE (${Math.floor(bundleAgeSeconds / 60)}m)`
           : `STALE (${Math.max(1, bundleAgeSeconds)}s)`;
+      // If the feeder's own last reported cycle took a while (lots of zones / heavy order
+      // volume), a stale bundle usually means "still working, just slow" rather than
+      // "the Hurrier tab/feeder actually stopped". 4000ms is double the normal 2s target.
+      const isFeederLikelyBusy = lastCycleDurationMs > 4000;
       const [feederScriptVersion, setFeederScriptVersion] = useState(APP_VERSION);
       const [deliveries, setDeliveries] = useState([]);
       const [completedOrders, setCompletedOrders] = useState([]);
@@ -2195,6 +2200,9 @@
           if (bundle.updatedAt) {
             setLastSyncTime(formatExactTimeSeconds(bundle.updatedAt));
             setLastBundleUpdatedAt(Number(bundle.updatedAt) || Date.now());
+          }
+          if (typeof bundle.cycleDurationMs === "number") {
+            setLastCycleDurationMs(bundle.cycleDurationMs);
           }
 
           const mappedDeliveries = [];
@@ -5833,8 +5841,16 @@
                 </span>
 
                 {isBundleStale && (
-                  <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-red-50 text-red-700 border border-red-200 font-bold">
-                    Feeder Stopped — افتح تاب Hurrier وشيك على البادج
+                  <span
+                    className={`inline-flex items-center px-2.5 py-1 rounded-full font-bold border ${
+                      isFeederLikelyBusy
+                        ? "bg-amber-50 text-amber-700 border-amber-200"
+                        : "bg-red-50 text-red-700 border-red-200"
+                    }`}
+                  >
+                    {isFeederLikelyBusy
+                      ? `Feeder شغال بس بطيء (آخر دورة ${(lastCycleDurationMs / 1000).toFixed(1)} ثانية) — زحمة أوردرات/عدد زونات كبير`
+                      : "Feeder Stopped — افتح تاب Hurrier وشيك على البادج"}
                   </span>
                 )}
 
