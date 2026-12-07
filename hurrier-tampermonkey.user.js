@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.38
-// @description  [v10.38] Fix: heartbeat now touched after every round instead of once at cycle end — stops a merely-slow (but alive) cycle from falsely triggering a duplicate Emergency Takeover feeder under heavy order volume
+// @version      10.39
+// @description  [v10.39] Queued/Dispatched/Active now skip (and stop fetching) orders more than 15 minutes from their deadline — overdue orders always kept, pagination genuinely stops early since Hurrier returns pages most-urgent-first
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.38";
+  const SCRIPT_VERSION = "10.39";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -518,6 +518,27 @@
     return clean.map((id) => `starting_point_id%5B%5D=${encodeURIComponent(id)}`).join("&");
   }
 
+  // Orders farther than this many minutes from their deadline are dropped — on Mahmoud's
+  // request, across Queued/Dispatched/Active alike. Overdue orders (negative minutes) are
+  // always kept, with no cap. A record with no parseable deadline is kept too (Infinity),
+  // since we'd rather show something we can't classify than silently hide it.
+  const DELAY_CUTOFF_MINUTES = 15;
+
+  function minutesUntilDeadline(rec) {
+    const o = rec?.order || {};
+    const iso = o.scheduled_dropoff_at || o.scheduled_drop_off_at || o.scheduled_pickup_at || "";
+    if (!iso) return Infinity;
+    const ms = new Date(iso).getTime();
+    if (Number.isNaN(ms)) return Infinity;
+    return (ms - Date.now()) / 60000;
+  }
+
+  function isWithinDelayCutoff(rec) {
+    const mins = minutesUntilDeadline(rec);
+    if (!Number.isFinite(mins)) return true;
+    return mins <= DELAY_CUTOFF_MINUTES;
+  }
+
   // ============================================================================
   // 6) LIVE DELIVERIES FETCHER (Queued / Dispatched / Active - All Pages)
   // ============================================================================
@@ -558,6 +579,11 @@
     // declared total was right OR that our own fetched count is complete.
     let reachedNaturalEnd = firstRecords.length < 50;
     let hitPageCap = false;
+    // Pages come back sorted most-urgent-first, so once a page's LAST record is already
+    // beyond the 15-minute cutoff, every record on every later page is guaranteed to be
+    // at least as far away — there is no point fetching further pages for this status.
+    let pastDelayCutoff =
+      firstRecords.length > 0 && !isWithinDelayCutoff(firstRecords[firstRecords.length - 1]);
 
     const appendUniqueRecords = (recs) => {
       for (const r of recs) {
@@ -574,7 +600,7 @@
       const cappedPages = Math.min(45, explicitTotalPages);
       hitPageCap = explicitTotalPages > 45;
       let nextPage = 2;
-      while (nextPage <= cappedPages && !reachedNaturalEnd) {
+      while (nextPage <= cappedPages && !reachedNaturalEnd && !pastDelayCutoff) {
         if (isPriorityUrgentActive()) {
           await waitWhilePriorityUrgent(2200);
         }
@@ -603,13 +629,16 @@
           if (!r.ok) continue;
           if (r.records.length > 0) appendUniqueRecords(r.records);
           if (r.records.length < 50) reachedNaturalEnd = true;
+          if (r.records.length > 0 && !isWithinDelayCutoff(r.records[r.records.length - 1])) {
+            pastDelayCutoff = true;
+          }
         }
         nextPage += batchPages.length;
       }
     } else if (firstRecords.length >= 50) {
       let nextPage = 2;
       const maxPagesCap = 45;
-      while (nextPage <= maxPagesCap && !reachedNaturalEnd) {
+      while (nextPage <= maxPagesCap && !reachedNaturalEnd && !pastDelayCutoff) {
         if (isPriorityUrgentActive()) {
           await waitWhilePriorityUrgent(2200);
         }
@@ -643,27 +672,39 @@
           if (res.records.length < 50) {
             reachedNaturalEnd = true;
           }
+          if (res.records.length > 0 && !isWithinDelayCutoff(res.records[res.records.length - 1])) {
+            pastDelayCutoff = true;
+          }
         }
         nextPage += batchPages.length;
       }
-      if (!reachedNaturalEnd && nextPage > maxPagesCap) hitPageCap = true;
+      if (!reachedNaturalEnd && !pastDelayCutoff && nextPage > maxPagesCap) hitPageCap = true;
     }
+
+    // Now that pagination has stopped (naturally, at the cap, at an error, or because we
+    // crossed the delay cutoff), drop anything beyond the cutoff — including from a page
+    // that straddled the boundary (some records within 15 minutes, some beyond it).
+    const beforeCutoffCount = allRecords.length;
+    const cutoffRecords = allRecords.filter(isWithinDelayCutoff);
+    const droppedByCutoff = beforeCutoffCount - cutoffRecords.length;
 
     // Honest completeness verdict:
     // - "fetch_error": one or more page requests failed even after retries — both our
     //   fetched count AND Hurrier's declared total are suspect.
     // - "capped": every request succeeded, but we stopped at the 45-page safety limit
     //   without ever seeing a short page — there may genuinely be more beyond what we grabbed.
-    // - "complete": we actually walked to a short page with no errors — our own fetched
-    //   count IS the true count, whatever Hurrier's total_count/total_pages claimed.
-    const dataIntegrity = hadFetchError ? "fetch_error" : hitPageCap && !reachedNaturalEnd ? "capped" : "complete";
+    // - "complete": we actually walked to a short page, OR deliberately stopped at the
+    //   delay cutoff, with no errors either way — our own fetched (and cutoff-filtered)
+    //   count IS the true count we care about, whatever Hurrier's total_count claimed.
+    const stoppedOnPurpose = reachedNaturalEnd || pastDelayCutoff;
+    const dataIntegrity = hadFetchError ? "fetch_error" : stoppedOnPurpose ? "complete" : "capped";
 
     const snapKey = `${statusSlug}:${spQuery}`;
     const prevSnap = lastKnownGoodStatusSnapshots.get(snapKey);
     if (
       hadFetchError &&
       prevSnap &&
-      prevSnap.records.length > allRecords.length &&
+      prevSnap.records.length > cutoffRecords.length &&
       Date.now() - prevSnap.ts < 30000
     ) {
       return {
@@ -676,24 +717,28 @@
     }
 
     // Only trust Hurrier's own declared total_count when we know our walk was incomplete
-    // (capped or errored) — when we genuinely reached the end ourselves, our own count is
-    // the one we actually verified, so it overrides a declared number that may be stale.
-    const finalTotal = dataIntegrity === "complete" ? allRecords.length : Math.max(explicitTotalCount, allRecords.length);
+    // (capped or errored) — when we genuinely reached the end ourselves (naturally or via
+    // the deadline cutoff), our own count is the one we actually verified AND the one we
+    // actually want to show, so it overrides a declared number that counts far-future
+    // orders we're intentionally not fetching anymore.
+    const finalTotal =
+      dataIntegrity === "complete" ? cutoffRecords.length : Math.max(explicitTotalCount, cutoffRecords.length);
 
-    if (!hadFetchError || allRecords.length >= (prevSnap?.records?.length || 0)) {
+    if (!hadFetchError || cutoffRecords.length >= (prevSnap?.records?.length || 0)) {
       lastKnownGoodStatusSnapshots.set(snapKey, {
-        records: allRecords,
+        records: cutoffRecords,
         serverTotal: finalTotal,
         ts: Date.now()
       });
     }
 
     return {
-      records: allRecords,
+      records: cutoffRecords,
       serverTotal: finalTotal,
-      fetchedCount: allRecords.length,
+      fetchedCount: cutoffRecords.length,
       declaredTotal: explicitTotalCount,
-      dataIntegrity
+      dataIntegrity,
+      droppedByDelayCutoff: droppedByCutoff
     };
   }
 
@@ -1577,6 +1622,7 @@
               [`fetchedTotals/${statusKey}`]: res.fetchedCount ?? res.records.length,
               [`declaredTotals/${statusKey}`]: res.declaredTotal ?? 0,
               [`dataIntegrity/${statusKey}`]: res.dataIntegrity || "complete",
+              [`droppedByDelayCutoff/${statusKey}`]: res.droppedByDelayCutoff || 0,
               activeViewers: activeViewersSummary
             })
               .then(() => true)
