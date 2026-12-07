@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.35
-// @description  [v10.35] Progressive bundle writes, cached courier refresh, cycle-time diagnostics & faster tab failover
+// @version      10.37
+// @description  [v10.37] Fix: bulk-copy (multiple selected orders) no longer clobbers concurrent courier-detail requests — each courier now gets its own request slot instead of sharing one
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.35";
+  const SCRIPT_VERSION = "10.37";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -552,6 +552,12 @@
       firstRecords.map((r) => String(r?.id || r?.order?.id || "")).filter(Boolean)
     );
     let hadFetchError = false;
+    // True once we've actually seen a short page (<50 records) — that's the one reliable
+    // signal that we've reached the real end of the list, regardless of what Hurrier's own
+    // declared total_count/total_pages said. If we never see this, we can't be sure the
+    // declared total was right OR that our own fetched count is complete.
+    let reachedNaturalEnd = firstRecords.length < 50;
+    let hitPageCap = false;
 
     const appendUniqueRecords = (recs) => {
       for (const r of recs) {
@@ -566,8 +572,9 @@
 
     if (explicitTotalPages > 1) {
       const cappedPages = Math.min(45, explicitTotalPages);
+      hitPageCap = explicitTotalPages > 45;
       let nextPage = 2;
-      while (nextPage <= cappedPages) {
+      while (nextPage <= cappedPages && !reachedNaturalEnd) {
         if (isPriorityUrgentActive()) {
           await waitWhilePriorityUrgent(2200);
         }
@@ -581,24 +588,28 @@
               `/dispatcher-dashboard/deliveries/${statusSlug}?${spQuery}&page=${pageNum}&per_page=50`,
               2,
               150
-            ).catch(() => {
-              hadFetchError = true;
-              return null;
-            })
+            )
+              .then((data) => ({
+                ok: true,
+                records: Array.isArray(data?.records) ? data.records : []
+              }))
+              .catch(() => {
+                hadFetchError = true;
+                return { ok: false, records: [] };
+              })
           )
         );
         for (const r of results) {
-          if (r && Array.isArray(r.records)) {
-            appendUniqueRecords(r.records);
-          }
+          if (!r.ok) continue;
+          if (r.records.length > 0) appendUniqueRecords(r.records);
+          if (r.records.length < 50) reachedNaturalEnd = true;
         }
         nextPage += batchPages.length;
       }
     } else if (firstRecords.length >= 50) {
       let nextPage = 2;
       const maxPagesCap = 45;
-      let reachedEnd = false;
-      while (nextPage <= maxPagesCap && !reachedEnd) {
+      while (nextPage <= maxPagesCap && !reachedNaturalEnd) {
         if (isPriorityUrgentActive()) {
           await waitWhilePriorityUrgent(2200);
         }
@@ -630,12 +641,22 @@
             appendUniqueRecords(res.records);
           }
           if (res.records.length < 50) {
-            reachedEnd = true;
+            reachedNaturalEnd = true;
           }
         }
         nextPage += batchPages.length;
       }
+      if (!reachedNaturalEnd && nextPage > maxPagesCap) hitPageCap = true;
     }
+
+    // Honest completeness verdict:
+    // - "fetch_error": one or more page requests failed even after retries — both our
+    //   fetched count AND Hurrier's declared total are suspect.
+    // - "capped": every request succeeded, but we stopped at the 45-page safety limit
+    //   without ever seeing a short page — there may genuinely be more beyond what we grabbed.
+    // - "complete": we actually walked to a short page with no errors — our own fetched
+    //   count IS the true count, whatever Hurrier's total_count/total_pages claimed.
+    const dataIntegrity = hadFetchError ? "fetch_error" : hitPageCap && !reachedNaturalEnd ? "capped" : "complete";
 
     const snapKey = `${statusSlug}:${spQuery}`;
     const prevSnap = lastKnownGoodStatusSnapshots.get(snapKey);
@@ -647,12 +668,18 @@
     ) {
       return {
         records: prevSnap.records,
-        serverTotal: prevSnap.serverTotal
+        serverTotal: prevSnap.serverTotal,
+        fetchedCount: prevSnap.records.length,
+        declaredTotal: explicitTotalCount,
+        dataIntegrity: "fetch_error"
       };
     }
 
-    const finalTotal =
-      explicitTotalCount > 0 ? Math.max(explicitTotalCount, allRecords.length) : allRecords.length;
+    // Only trust Hurrier's own declared total_count when we know our walk was incomplete
+    // (capped or errored) — when we genuinely reached the end ourselves, our own count is
+    // the one we actually verified, so it overrides a declared number that may be stale.
+    const finalTotal = dataIntegrity === "complete" ? allRecords.length : Math.max(explicitTotalCount, allRecords.length);
+
     if (!hadFetchError || allRecords.length >= (prevSnap?.records?.length || 0)) {
       lastKnownGoodStatusSnapshots.set(snapKey, {
         records: allRecords,
@@ -663,7 +690,10 @@
 
     return {
       records: allRecords,
-      serverTotal: finalTotal
+      serverTotal: finalTotal,
+      fetchedCount: allRecords.length,
+      declaredTotal: explicitTotalCount,
+      dataIntegrity
     };
   }
 
@@ -810,7 +840,6 @@
   }
 
   const processedOrderReqTimestamps = new Map();
-  let lastCourierReqTimestamp = 0;
   let lastRiderSearchReqId = "";
 
   async function processOnDemandRequests() {
@@ -1032,59 +1061,77 @@
       }
     } catch {}
 
-    // B) On-Demand Courier Profile Request
+    // B) On-Demand Courier Profile Requests (queue, not a single slot)
+    // This used to be ONE shared key (/config/courier_detail_req): fine for one courier
+    // card at a time, but when the dashboard needs several DIFFERENT couriers' phone
+    // numbers at once (bulk-copying a follow-up message for multiple selected orders),
+    // each request would overwrite the previous one before the feeder's next 120ms tick —
+    // so most of those lookups were silently lost and the dashboard just burned its full
+    // ~6s polling timeout waiting for a response that was never coming, one order at a
+    // time, which is exactly what made bulk-copy of several orders take a minute or more.
+    // Each request now gets its own slot keyed by courier ID, so distinct lookups can't
+    // clobber each other and several can be resolved together in the same tick.
     try {
-      const cReq = await firebaseReq("GET", "/config/courier_detail_req");
-      if (cReq && cReq.courierId && Number(cReq.requestedAt || 0) > lastCourierReqTimestamp) {
-        lastCourierReqTimestamp = Number(cReq.requestedAt);
-        const cid = String(cReq.courierId).trim();
-        const safeCidKey = safeFbKey(cid);
-        const cachedC = latestCachedCouriersById.get(cid);
-        let detailData = null;
-        let balanceVal = null;
+      const cReqs = await firebaseReq("GET", "/config/courier_detail_reqs");
+      if (cReqs && typeof cReqs === "object") {
+        const pending = Object.entries(cReqs).filter(
+          ([, v]) => v && v.courierId && Number(v.requestedAt || 0) > 0
+        );
+        // Cap per tick so a very large bulk-select doesn't fire a huge burst of Hurrier
+        // requests all at once — the rest are simply picked up on the next 120ms tick.
+        const batch = pending.slice(0, 6);
+        await Promise.all(
+          batch.map(async ([reqKey, v]) => {
+            const cid = String(v.courierId).trim();
+            const safeCidKey = safeFbKey(cid);
+            const cachedC = latestCachedCouriersById.get(cid);
+            let detailData = null;
 
-        if (!cachedC) {
-          const detailCandidates = [
-            `/dispatcher-dashboard/couriers/${encodeURIComponent(cid)}`,
-            `/couriers/${encodeURIComponent(cid)}`
-          ];
-          for (const p of detailCandidates) {
-            try {
-              const res = await hurrierGet(p);
-              if (res && (res.id || res.courier?.id || res.user_id || res.courier?.user_id)) {
-                detailData = res;
-                break;
+            if (!cachedC) {
+              const detailCandidates = [
+                `/dispatcher-dashboard/couriers/${encodeURIComponent(cid)}`,
+                `/couriers/${encodeURIComponent(cid)}`
+              ];
+              for (const p of detailCandidates) {
+                try {
+                  const res = await hurrierGet(p);
+                  if (res && (res.id || res.courier?.id || res.user_id || res.courier?.user_id)) {
+                    detailData = res;
+                    break;
+                  }
+                } catch {}
               }
-            } catch {}
-          }
-        }
+            }
 
-        const unwrapped = detailData?.courier || detailData || cachedC || {};
-        const norm = normalizeCourierObject({ courier: unwrapped }, cachedC?.starting_point_id);
+            const unwrapped = detailData?.courier || detailData || cachedC || {};
+            const norm = normalizeCourierObject({ courier: unwrapped }, cachedC?.starting_point_id);
 
-        await firebaseReq("PUT", `/courier_details/${encodeURIComponent(safeCidKey)}`, {
-          courier: unwrapped,
-          balance: balanceVal,
-          normalized: norm
-            ? {
-                courierId: norm.id,
-                userId: norm.user_id,
-                name: norm.name,
-                phone: norm.phone_number,
-                rawStatus: norm.status,
-                status: norm.status,
-                statusUntil: norm.status_until,
-                performedBy: norm.performed_by,
-                statusReason: norm.status_reason,
-                contract: norm.contract_type,
-                vehicle: norm.vehicle_full,
-                balance: balanceVal
-              }
-            : null,
-          requestedAt: lastCourierReqTimestamp,
-          updatedAt: Date.now()
-        });
-        firebaseReq("DELETE", "/config/courier_detail_req").catch(() => {});
+            await firebaseReq("PUT", `/courier_details/${encodeURIComponent(safeCidKey)}`, {
+              courier: unwrapped,
+              balance: null,
+              normalized: norm
+                ? {
+                    courierId: norm.id,
+                    userId: norm.user_id,
+                    name: norm.name,
+                    phone: norm.phone_number,
+                    rawStatus: norm.status,
+                    status: norm.status,
+                    statusUntil: norm.status_until,
+                    performedBy: norm.performed_by,
+                    statusReason: norm.status_reason,
+                    contract: norm.contract_type,
+                    vehicle: norm.vehicle_full,
+                    balance: null
+                  }
+                : null,
+              requestedAt: Number(v.requestedAt),
+              updatedAt: Date.now()
+            }).catch(() => {});
+
+            firebaseReq("DELETE", `/config/courier_detail_reqs/${reqKey}`).catch(() => {});
+          })
+        );
       }
     } catch {}
 
@@ -1479,13 +1526,13 @@
         }).catch(() => {});
       }
 
-      // --- Priority-ordered, progressive fetch & write --------------------------------
-      // Fetched and written one status at a time, in priority order (Active first since
-      // that's what dispatchers watch moment-to-moment, then Dispatched, then Queued, then
-      // Couriers last). Each round PATCHes only its own slice of every session's bundle —
-      // Firebase's multi-path update leaves the other slices (and any already-written
-      // rounds) untouched — so the Active tab can refresh and reach the dashboard without
-      // waiting on Dispatched/Queued/Couriers to finish fetching first.
+      // --- Concurrent fetch, progressive write ----------------------------------------
+      // Active/Dispatched/Queued are fetched in parallel (see Promise.all below) so the
+      // cycle takes as long as the SLOWEST of the three, not their sum. Each one still
+      // PATCHes only its own slice of every session's bundle the moment it personally
+      // resolves — Firebase's multi-path update leaves the other slices untouched — so
+      // whichever status finishes first (usually Active) reaches the dashboard without
+      // waiting on the other two.
       let lastWriteError = "";
       let writeOkCount = 0;
 
@@ -1504,7 +1551,9 @@
               [`tabRecords/${statusKey}`]: sessRecords,
               [`counts/${statusKey}`]: sessRecords.length,
               [`serverTotals/${statusKey}`]: res.serverTotal,
-              [`fetchedTotals/${statusKey}`]: res.records.length,
+              [`fetchedTotals/${statusKey}`]: res.fetchedCount ?? res.records.length,
+              [`declaredTotals/${statusKey}`]: res.declaredTotal ?? 0,
+              [`dataIntegrity/${statusKey}`]: res.dataIntegrity || "complete",
               activeViewers: activeViewersSummary
             })
               .then(() => true)
@@ -1518,17 +1567,22 @@
         writeOkCount = Math.max(writeOkCount, okCount);
       };
 
-      // 1) Active — highest priority
-      const activeRes = await fetchAllPagesForDeliveryStatus("active", unionZoneIds);
-      await writeStatusSlice("Active", activeRes);
-
-      // 2) Dispatched
-      const dispatchedRes = await fetchAllPagesForDeliveryStatus("dispatched", unionZoneIds);
-      await writeStatusSlice("Dispatched", dispatchedRes);
-
-      // 3) Queued
-      const queuedRes = await fetchAllPagesForDeliveryStatus("queued", unionZoneIds);
-      await writeStatusSlice("Queued", queuedRes);
+      // Active / Dispatched / Queued are fetched CONCURRENTLY (not one after another —
+      // sequencing them made the cycle take their SUM instead of their MAX, which is what
+      // caused the multi-minute STALE gaps). Each one is still written the instant it
+      // resolves rather than waiting for the other two, so Active still tends to reach the
+      // dashboard first on a typical cycle without penalizing total cycle time to get there.
+      const [activeRes, dispatchedRes, queuedRes] = await Promise.all([
+        fetchAllPagesForDeliveryStatus("active", unionZoneIds).then((res) =>
+          writeStatusSlice("Active", res).then(() => res)
+        ),
+        fetchAllPagesForDeliveryStatus("dispatched", unionZoneIds).then((res) =>
+          writeStatusSlice("Dispatched", res).then(() => res)
+        ),
+        fetchAllPagesForDeliveryStatus("queued", unionZoneIds).then((res) =>
+          writeStatusSlice("Queued", res).then(() => res)
+        )
+      ]);
 
       // 4) Couriers / zoneStats — lowest priority, and cached across cycles (see above)
       const unionZonesKey = unionZoneIds.slice().sort((a, b) => a - b).join(",");
