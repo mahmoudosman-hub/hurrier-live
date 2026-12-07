@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.37
-// @description  [v10.37] Fix: bulk-copy (multiple selected orders) no longer clobbers concurrent courier-detail requests — each courier now gets its own request slot instead of sharing one
+// @version      10.38
+// @description  [v10.38] Fix: heartbeat now touched after every round instead of once at cycle end — stops a merely-slow (but alive) cycle from falsely triggering a duplicate Emergency Takeover feeder under heavy order volume
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.37";
+  const SCRIPT_VERSION = "10.38";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1536,6 +1536,29 @@
       let lastWriteError = "";
       let writeOkCount = 0;
 
+      // The cross-tab "is anyone actually serving the dashboard" signal (used by OTHER
+      // feeders — e.g. a second admin's tab, or this same tab on a later cycle — to decide
+      // whether to declare an Emergency Takeover) used to only update once, at the very
+      // end of the whole cycle, after Couriers. Under heavy order volume a single cycle can
+      // legitimately take 40s+, which made that heartbeat look stale well before the primary
+      // feeder actually died — triggering a second feeder to duplicate the exact same heavy
+      // fetch work on top of the first, doubling the load on Hurrier's API and making the
+      // real problem worse instead of recovering from it. Touching the heartbeat after EVERY
+      // round (not just the last one) means "still working" shows up as soon as it's true.
+      const touchHeartbeat = (okCount) => {
+        if (okCount <= 0) return;
+        lastDataSuccessAt = Date.now();
+        firebaseReq("PATCH", `/config/feeders/${encodeURIComponent(FEEDER_ID)}`, {
+          lastDataSuccessAt,
+          updatedAt: lastDataSuccessAt
+        }).catch(() => {});
+        firebaseReq("PUT", "/config/bundle_feed_heartbeat", {
+          feederId: FEEDER_ID,
+          sessions: okCount,
+          updatedAt: lastDataSuccessAt
+        }).catch(() => {});
+      };
+
       const writeStatusSlice = async (statusKey, res) => {
         const compact = res.records.map(compactDeliveryRecord);
         const results = await Promise.all(
@@ -1565,6 +1588,7 @@
         );
         const okCount = results.filter(Boolean).length;
         writeOkCount = Math.max(writeOkCount, okCount);
+        touchHeartbeat(okCount);
       };
 
       // Active / Dispatched / Queued are fetched CONCURRENTLY (not one after another —
@@ -1634,20 +1658,9 @@
             });
         })
       );
-      writeOkCount = Math.max(writeOkCount, courierWriteResults.filter(Boolean).length);
-
-      if (writeOkCount > 0) {
-        lastDataSuccessAt = Date.now();
-        firebaseReq("PATCH", `/config/feeders/${encodeURIComponent(FEEDER_ID)}`, {
-          lastDataSuccessAt,
-          updatedAt: lastDataSuccessAt
-        }).catch(() => {});
-        firebaseReq("PUT", "/config/bundle_feed_heartbeat", {
-          feederId: FEEDER_ID,
-          sessions: writeOkCount,
-          updatedAt: lastDataSuccessAt
-        }).catch(() => {});
-      }
+      const courierOkCount = courierWriteResults.filter(Boolean).length;
+      writeOkCount = Math.max(writeOkCount, courierOkCount);
+      touchHeartbeat(courierOkCount);
 
       if (writeOkCount === 0 && targetSessions.length > 0) {
         setBadge(
