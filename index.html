@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.34 -->
+<!-- Hurrier Live Operations Dashboard v10.36 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.34</title>
+  <title>Hurrier Live Operations Dashboard v10.36</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,14 +38,14 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.34...
+      Loading Hurrier Live Operations Dashboard v10.36...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.34";
+    const APP_VERSION = "10.36";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -1656,6 +1656,7 @@
       const [tabCounts, setTabCounts] = useState({});
       const [serverTabTotals, setServerTabTotals] = useState({});
       const [fetchedTabTotals, setFetchedTabTotals] = useState({});
+      const [dataIntegrityByTab, setDataIntegrityByTab] = useState({});
       const [knownCouriersMeta, setKnownCouriersMeta] = useState({});
       const [activeViewersList, setActiveViewersList] = useState([]);
       const [isViewersPopoverOpen, setIsViewersPopoverOpen] = useState(false);
@@ -1865,7 +1866,7 @@
           if (forceRefresh) setIsCourierModalRefreshing(true);
           try {
             const reqTimestamp = Date.now();
-            await dbFetch("/config/courier_detail_req", {
+            await dbFetch(`/config/courier_detail_reqs/${encodeURIComponent(safeCidKey)}`, {
               method: "PUT",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -2288,6 +2289,9 @@
           if (bundle.fetchedTotals && typeof bundle.fetchedTotals === "object") {
             setFetchedTabTotals(bundle.fetchedTotals);
           }
+          if (bundle.dataIntegrity && typeof bundle.dataIntegrity === "object") {
+            setDataIntegrityByTab(bundle.dataIntegrity);
+          }
           if (Array.isArray(bundle.activeViewers)) {
             setActiveViewersList(bundle.activeViewers);
           }
@@ -2568,18 +2572,24 @@
         async (mode, itemsList) => {
           if (!Array.isArray(itemsList) || itemsList.length === 0) return;
           setCopyingFollowupState(`loading:${mode}`);
-          const blocks = [];
-          for (const item of itemsList) {
-            let phone = knownCouriersMeta[item.courierId]?.phone || "";
-            if (!phone && item.courierId) {
-              const fetched = await fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
-              const cObj = unwrapCourierRecord(fetched);
-              phone = normalizeText(
-                fetched?.normalized?.phone || cObj.phone_number || cObj.mobile || cObj.phone || ""
-              );
-            }
-            blocks.push(formatFollowupBlock(item, phone));
-          }
+          // All the needed phone-number lookups are kicked off together instead of one
+          // at a time — previously this awaited each order in sequence, so N selected
+          // orders with uncached couriers meant up to N separate ~6s round trips stacked
+          // back to back (a few minutes for a handful of orders). The feeder's request
+          // queue now gives each courier its own slot, so they resolve together instead.
+          const blocks = await Promise.all(
+            itemsList.map(async (item) => {
+              let phone = knownCouriersMeta[item.courierId]?.phone || "";
+              if (!phone && item.courierId) {
+                const fetched = await fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
+                const cObj = unwrapCourierRecord(fetched);
+                phone = normalizeText(
+                  fetched?.normalized?.phone || cObj.phone_number || cObj.mobile || cObj.phone || ""
+                );
+              }
+              return formatFollowupBlock(item, phone);
+            })
+          );
           copyToClipboard(`bulk:${mode}`, blocks.join("\n\n--------------------\n\n"));
           setCopyingFollowupState(`done:${mode}:${itemsList.length}`);
           setTimeout(() => setCopyingFollowupState(""), 2500);
@@ -4284,10 +4294,20 @@
                   {Number(serverTabTotals[activeTab] || 0) > 0 &&
                     Number(serverTabTotals[activeTab]) !== Number(activeHeaderCount || 0) && (
                       <span
-                        title={`المجمّع جاب ${fetchedTabTotals[activeTab] ?? "..."} أوردر من سيرفر هورير (الرسمي ${serverTabTotals[activeTab]}) والمعروض حاليًا ${activeHeaderCount ?? 0} — الفرق بيتعوض تلقائيًا في كل تحديث كل ثانيتين`}
+                        title={
+                          dataIntegrityByTab[activeTab] === "fetch_error"
+                            ? `فشل تحميل بعض الصفحات من Hurrier (اتحمّل ${fetchedTabTotals[activeTab] ?? "..."} بس) — هيعيد المحاولة في الدورة الجاية تلقائيًا`
+                            : dataIntegrityByTab[activeTab] === "capped"
+                            ? `وصلنا للحد الأقصى لعدد الصفحات (45) وفيه احتمال أوردرات أكتر لسه متجابتش — العدد ده (${activeHeaderCount ?? 0}) أقل من الحقيقي على الأغلب`
+                            : `المجمّع جاب ${fetchedTabTotals[activeTab] ?? "..."} أوردر من سيرفر هورير (الرسمي ${serverTabTotals[activeTab]}) والمعروض حاليًا ${activeHeaderCount ?? 0} — الفرق بيتعوض تلقائيًا في كل تحديث كل ثانيتين`
+                        }
                         className="px-2 py-1 rounded-md bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-800"
                       >
-                        Listed: {activeHeaderCount ?? 0}
+                        {dataIntegrityByTab[activeTab] === "fetch_error"
+                          ? `⚠️ فشل تحميل: ${activeHeaderCount ?? 0}`
+                          : dataIntegrityByTab[activeTab] === "capped"
+                          ? `⚠️ غير مكتمل: ${activeHeaderCount ?? 0}`
+                          : `Listed: ${activeHeaderCount ?? 0}`}
                       </span>
                     )}
                 </div>
