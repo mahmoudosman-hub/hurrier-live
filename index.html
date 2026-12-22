@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.39 -->
+<!-- Hurrier Live Operations Dashboard v10.40 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.39</title>
+  <title>Hurrier Live Operations Dashboard v10.40</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,14 +38,14 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.39...
+      Loading Hurrier Live Operations Dashboard v10.40...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.39";
+    const APP_VERSION = "10.40";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -1655,6 +1655,8 @@
       const [collapsedCourierZoneIds, setCollapsedCourierZoneIds] = useState(() => new Set());
       const [courierStatusFilter, setCourierStatusFilter] = useState("All");
       const [courierFleetFilter, setCourierFleetFilter] = useState("All");
+      const [selectedCourierIds, setSelectedCourierIds] = useState(() => new Set());
+      const [copyingCourierFollowupState, setCopyingCourierFollowupState] = useState("");
       const [zoneStatsSnapshot, setZoneStatsSnapshot] = useState([]);
       const [tabCounts, setTabCounts] = useState({});
       const [serverTabTotals, setServerTabTotals] = useState({});
@@ -2542,6 +2544,40 @@
         });
       }, []);
 
+      const formatCourierFollowupBlock = useCallback((c) => {
+        const cid = String(c.id || c.courier_id || "");
+        const cName = normalizeText(c.name || c.courier_name || `Courier #${cid}`);
+        const uid = String(c.user_id || "");
+        const phone = normalizeText(c.phone_number || "");
+        const statusLabel = mapCourierDisplayStatus(c.status);
+        const untilStr =
+          statusLabel === "Temporary not working" && c.status_until
+            ? formatCourierUntilTime(c.status_until)
+            : "";
+        const shortStatus = statusLabel === "Temporary not working" ? "Break" : statusLabel;
+        const statusIcon = statusLabel === "Working" ? "🟢" : "🔴";
+        const statusLine = untilStr ? `${statusIcon} ${shortStatus} Until ${untilStr}` : `${statusIcon} ${shortStatus}`;
+        return [
+          `🏍️ ${cName}`,
+          `🆔 ${uid || "-"}`,
+          `📱 ${phone || "غير مسجل"}`,
+          statusLine,
+          `📍 ${c.__zoneName || ""}`
+        ].join("\n");
+      }, []);
+
+      const handleCopySelectedCouriers = useCallback(
+        (couriersList) => {
+          if (!Array.isArray(couriersList) || couriersList.length === 0) return;
+          setCopyingCourierFollowupState("loading");
+          const blocks = couriersList.map((c) => formatCourierFollowupBlock(c));
+          copyToClipboard("couriers:selected", blocks.join("\n------------------------------------\n"));
+          setCopyingCourierFollowupState(`done:${couriersList.length}`);
+          setTimeout(() => setCopyingCourierFollowupState(""), 2500);
+        },
+        [formatCourierFollowupBlock, copyToClipboard]
+      );
+
       const formatFollowupBlock = useCallback((item, phoneStr) => {
         return [
           `📦 ${item.id}`,
@@ -3427,6 +3463,11 @@
           { id: "Idle", label: `🟢 Idle (${idleCouriersCount} Orders)` }
         ];
 
+        const zoneNameById = new Map(matchingZonesStats.map((z) => [Number(z.id), z.name]));
+        const selectedCouriersList = scopedCouriers
+          .filter((c) => selectedCourierIds.has(String(c.id || c.courier_id || "")))
+          .map((c) => ({ ...c, __zoneName: zoneNameById.get(Number(c.starting_point_id)) || "" }));
+
         return (
           <div className="space-y-4">
             {/* Sticky Header + Status & Fleet Filter Bars */}
@@ -3443,6 +3484,30 @@
                 </div>
 
                 <div className="flex items-center gap-2">
+                  {selectedCouriersList.length > 0 && (
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleCopySelectedCouriers(selectedCouriersList)}
+                        className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm transition-colors text-xs"
+                        title="نسخ بيانات الكباتن المحددين"
+                      >
+                        {copyingCourierFollowupState === "loading"
+                          ? "⏳ جاري النسخ..."
+                          : copyingCourierFollowupState?.startsWith("done:")
+                          ? `✓ تم نسخ (${selectedCouriersList.length}) كابتن`
+                          : `📋 نسخ المحدد (${selectedCouriersList.length})`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCourierIds(new Set())}
+                        className="px-2 py-1 rounded-lg border border-gray-300 bg-white hover:bg-gray-100 text-gray-600 font-semibold text-xs"
+                        title="إلغاء تحديد الكباتن"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={() => setCollapsedCourierZoneIds(new Set())}
@@ -3479,7 +3544,19 @@
                     <button
                       key={sp.id}
                       type="button"
-                      onClick={() => setCourierStatusFilter(sp.id)}
+                      onClick={() => {
+                        setCourierStatusFilter(sp.id);
+                        if (sp.id !== "All") {
+                          const matchingIds = scopedCouriers
+                            .filter(
+                              (c) =>
+                                mapCourierDisplayStatus(c.status) === sp.id &&
+                                matchesFleetCategory(c, courierFleetFilter)
+                            )
+                            .map((c) => String(c.id || c.courier_id || ""));
+                          setSelectedCourierIds(new Set(matchingIds));
+                        }
+                      }}
                       className={`px-3 py-1 rounded-full text-xs font-semibold border transition-colors ${
                         active
                           ? "bg-blue-600 text-white border-blue-600 shadow-sm"
@@ -3578,6 +3655,31 @@
                             <table className="w-full text-left text-xs whitespace-nowrap">
                               <thead>
                                 <tr className="border-b border-gray-200 text-gray-500 font-bold text-[11px] uppercase bg-white">
+                                  <th className="py-2.5 px-4 w-8">
+                                    <input
+                                      type="checkbox"
+                                      checked={
+                                        zoneCouriers.length > 0 &&
+                                        zoneCouriers.every((c) =>
+                                          selectedCourierIds.has(String(c.id || c.courier_id || ""))
+                                        )
+                                      }
+                                      onChange={(e) => {
+                                        const checked = e.target.checked;
+                                        setSelectedCourierIds((prev) => {
+                                          const next = new Set(prev);
+                                          zoneCouriers.forEach((c) => {
+                                            const rid = String(c.id || c.courier_id || "");
+                                            if (checked) next.add(rid);
+                                            else next.delete(rid);
+                                          });
+                                          return next;
+                                        });
+                                      }}
+                                      className="w-3.5 h-3.5 rounded text-blue-600"
+                                      title="تحديد كل الكباتن في الزون ده"
+                                    />
+                                  </th>
                                   <th className="py-2.5 px-4">COURIER</th>
                                   <th className="py-2.5 px-4">USER ID</th>
                                   <th className="py-2.5 px-4">PHONE</th>
@@ -3619,6 +3721,22 @@
                                       onMouseEnter={() => handleCourierHover(cid, cName)}
                                       className="hover:bg-blue-50/30 transition-colors"
                                     >
+                                      <td className="py-3 px-4">
+                                        <input
+                                          type="checkbox"
+                                          checked={selectedCourierIds.has(cid)}
+                                          onChange={(e) => {
+                                            const checked = e.target.checked;
+                                            setSelectedCourierIds((prev) => {
+                                              const next = new Set(prev);
+                                              if (checked) next.add(cid);
+                                              else next.delete(cid);
+                                              return next;
+                                            });
+                                          }}
+                                          className="w-3.5 h-3.5 rounded text-blue-600"
+                                        />
+                                      </td>
                                       <td className="py-3 px-4 font-bold">
                                         <button
                                           type="button"
