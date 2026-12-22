@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.42 -->
+<!-- Hurrier Live Operations Dashboard v10.43 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.42</title>
+  <title>Hurrier Live Operations Dashboard v10.43</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,14 +38,14 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.42...
+      Loading Hurrier Live Operations Dashboard v10.43...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.42";
+    const APP_VERSION = "10.43";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -2548,7 +2548,19 @@
         const cName = normalizeText(c.name || c.courier_name || `Courier #${cid}`);
         const uid = String(c.user_id || "");
         const phone = normalizeText(c.phone_number || "");
-        const statusLabel = mapCourierDisplayStatus(c.status);
+        const rawSt = String(c.status || "working").toLowerCase();
+        const statusLabel =
+          rawSt === "break" || rawSt.includes("temp")
+            ? "Temporary not working"
+            : rawSt === "ending"
+            ? "Ending"
+            : rawSt === "ready" || rawSt === "starting"
+            ? "Starting"
+            : rawSt === "late"
+            ? "Late"
+            : rawSt === "not_working" || rawSt === "offline"
+            ? "Not working"
+            : "Working";
         const untilStr =
           statusLabel === "Temporary not working" && c.status_until
             ? formatCourierUntilTime(c.status_until)
