@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.41 -->
+<!-- Hurrier Live Operations Dashboard v10.42 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.41</title>
+  <title>Hurrier Live Operations Dashboard v10.42</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,14 +38,14 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.41...
+      Loading Hurrier Live Operations Dashboard v10.42...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.41";
+    const APP_VERSION = "10.42";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -3461,7 +3461,7 @@
 
         const zoneNameById = new Map(matchingZonesStats.map((z) => [Number(z.id), z.name]));
         const selectedCouriersList = scopedCouriers
-          .filter((c) => selectedCourierIds.has(String(c.id || c.courier_id || "")))
+          .filter((c) => selectedCourierIds.has(String(c.user_id || c.id || c.courier_id || "")))
           .map((c) => ({ ...c, __zoneName: zoneNameById.get(Number(c.starting_point_id)) || "" }));
 
         return (
@@ -3547,7 +3547,7 @@
                                 mapCourierDisplayStatus(c.status) === sp.id &&
                                 matchesFleetCategory(c, courierFleetFilter)
                             )
-                            .map((c) => String(c.id || c.courier_id || ""));
+                            .map((c) => String(c.user_id || c.id || c.courier_id || ""));
                           setSelectedCourierIds(new Set(matchingIds));
                         }
                       }}
@@ -3655,7 +3655,7 @@
                                       checked={
                                         zoneCouriers.length > 0 &&
                                         zoneCouriers.every((c) =>
-                                          selectedCourierIds.has(String(c.id || c.courier_id || ""))
+                                          selectedCourierIds.has(String(c.user_id || c.id || c.courier_id || ""))
                                         )
                                       }
                                       onChange={(e) => {
@@ -3663,7 +3663,7 @@
                                         setSelectedCourierIds((prev) => {
                                           const next = new Set(prev);
                                           zoneCouriers.forEach((c) => {
-                                            const rid = String(c.id || c.courier_id || "");
+                                            const rid = String(c.user_id || c.id || c.courier_id || "");
                                             if (checked) next.add(rid);
                                             else next.delete(rid);
                                           });
@@ -3689,6 +3689,7 @@
                                     c.name || c.courier_name || `Courier #${cid}`
                                   );
                                   const uid = String(c.user_id || "");
+                                  const selectionId = String(c.user_id || c.id || c.courier_id || idx);
                                   const phone = normalizeText(c.phone_number || "");
                                   const statusLabel = mapCourierDisplayStatus(c.status);
                                   const statusBadge =
@@ -3718,13 +3719,13 @@
                                       <td className="py-3 px-4">
                                         <input
                                           type="checkbox"
-                                          checked={selectedCourierIds.has(cid)}
+                                          checked={selectedCourierIds.has(selectionId)}
                                           onChange={(e) => {
                                             const checked = e.target.checked;
                                             setSelectedCourierIds((prev) => {
                                               const next = new Set(prev);
-                                              if (checked) next.add(cid);
-                                              else next.delete(cid);
+                                              if (checked) next.add(selectionId);
+                                              else next.delete(selectionId);
                                               return next;
                                             });
                                           }}
