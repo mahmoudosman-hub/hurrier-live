@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.40 -->
+<!-- Hurrier Live Operations Dashboard v10.41 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.40</title>
+  <title>Hurrier Live Operations Dashboard v10.41</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,14 +38,14 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.40...
+      Loading Hurrier Live Operations Dashboard v10.41...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.40";
+    const APP_VERSION = "10.41";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -1656,7 +1656,6 @@
       const [courierStatusFilter, setCourierStatusFilter] = useState("All");
       const [courierFleetFilter, setCourierFleetFilter] = useState("All");
       const [selectedCourierIds, setSelectedCourierIds] = useState(() => new Set());
-      const [copyingCourierFollowupState, setCopyingCourierFollowupState] = useState("");
       const [zoneStatsSnapshot, setZoneStatsSnapshot] = useState([]);
       const [tabCounts, setTabCounts] = useState({});
       const [serverTabTotals, setServerTabTotals] = useState({});
@@ -2569,11 +2568,8 @@
       const handleCopySelectedCouriers = useCallback(
         (couriersList) => {
           if (!Array.isArray(couriersList) || couriersList.length === 0) return;
-          setCopyingCourierFollowupState("loading");
           const blocks = couriersList.map((c) => formatCourierFollowupBlock(c));
           copyToClipboard("couriers:selected", blocks.join("\n------------------------------------\n"));
-          setCopyingCourierFollowupState(`done:${couriersList.length}`);
-          setTimeout(() => setCopyingCourierFollowupState(""), 2500);
         },
         [formatCourierFollowupBlock, copyToClipboard]
       );
@@ -3492,9 +3488,7 @@
                         className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm transition-colors text-xs"
                         title="نسخ بيانات الكباتن المحددين"
                       >
-                        {copyingCourierFollowupState === "loading"
-                          ? "⏳ جاري النسخ..."
-                          : copyingCourierFollowupState?.startsWith("done:")
+                        {copiedText === "couriers:selected"
                           ? `✓ تم نسخ (${selectedCouriersList.length}) كابتن`
                           : `📋 نسخ المحدد (${selectedCouriersList.length})`}
                       </button>
