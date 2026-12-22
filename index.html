@@ -1,16 +1,17 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.43 -->
+<!-- Hurrier Live Operations Dashboard v10.44 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.43</title>
+  <title>Hurrier Live Operations Dashboard v10.44</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
   <style>
     body {
       margin: 0;
@@ -38,14 +39,14 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.43...
+      Loading Hurrier Live Operations Dashboard v10.44...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.43";
+    const APP_VERSION = "10.44";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -2190,15 +2191,7 @@
       }, [authState, isZoneSetupConfirmed, selectedZoneIds, sessionId, currentUser, employeeName, activeTab, dbFetch]);
 
       // Fetch Session Bundle from Firebase (/session_bundles/{sessionId})
-      const fetchMySessionBundleFromFirebase = useCallback(async () => {
-        if (authState !== "authorized" || !isZoneSetupConfirmed || selectedZoneIds.length === 0) return;
-        try {
-          const res = await dbFetch(`/session_bundles/${encodeURIComponent(sessionId)}`);
-          if (!res.ok) {
-            setConnectionStatus("error");
-            return;
-          }
-          const bundle = await res.json();
+      const applyBundleToState = useCallback((bundle) => {
           if (!bundle) {
             setConnectionStatus("waiting");
             return;
@@ -2299,17 +2292,39 @@
           if (Array.isArray(bundle.activeViewers)) {
             setActiveViewersList(bundle.activeViewers);
           }
-        } catch {
-          setConnectionStatus("error");
-        }
-      }, [authState, isZoneSetupConfirmed, selectedZoneIds, sessionId, dbFetch]);
+      }, []);
+
+      const handleManualBundleRefresh = useCallback(() => {
+        if (authState !== "authorized" || !isZoneSetupConfirmed || selectedZoneIds.length === 0) return;
+        window.firebase
+          .database()
+          .ref(`/session_bundles/${sessionId}`)
+          .once("value")
+          .then((snapshot) => applyBundleToState(snapshot.val()))
+          .catch((err) => {
+            console.error("Manual refresh error:", err);
+            setConnectionStatus("error");
+          });
+      }, [authState, isZoneSetupConfirmed, selectedZoneIds, sessionId, applyBundleToState]);
 
       useEffect(() => {
         if (authState !== "authorized" || !isZoneSetupConfirmed || selectedZoneIds.length === 0) return;
-        fetchMySessionBundleFromFirebase();
-        const timer = setInterval(fetchMySessionBundleFromFirebase, 2000);
-        return () => clearInterval(timer);
-      }, [authState, isZoneSetupConfirmed, selectedZoneIds, fetchMySessionBundleFromFirebase]);
+        let bundleRef;
+        try {
+          bundleRef = window.firebase.database().ref(`/session_bundles/${sessionId}`);
+        } catch (err) {
+          console.error("Realtime listener init error:", err);
+          setConnectionStatus("error");
+          return;
+        }
+        const onBundleValue = (snapshot) => applyBundleToState(snapshot.val());
+        const onBundleError = (err) => {
+          console.error("Realtime listener error:", err);
+          setConnectionStatus("error");
+        };
+        bundleRef.on("value", onBundleValue, onBundleError);
+        return () => bundleRef.off("value", onBundleValue);
+      }, [authState, isZoneSetupConfirmed, selectedZoneIds, sessionId, applyBundleToState]);
 
       // On-demand Order Detail Fetching (Per-Order Queue + Fast 150ms Polling & Auto-Retry)
       const hoverPrefetchTimerRef = useRef(null);
@@ -3534,7 +3549,7 @@
                   </button>
                   <button
                     type="button"
-                    onClick={() => fetchMySessionBundleFromFirebase()}
+                    onClick={() => handleManualBundleRefresh()}
                     className="flex items-center gap-1.5 px-3 py-1 border border-gray-300 rounded-lg text-xs sm:text-sm font-semibold text-gray-700 hover:bg-gray-50 transition-colors bg-white"
                   >
                     ↻ Refresh
@@ -4456,7 +4471,7 @@
 
                 <button
                   type="button"
-                  onClick={() => fetchMySessionBundleFromFirebase()}
+                  onClick={() => handleManualBundleRefresh()}
                   className="flex items-center gap-1.5 px-3 py-1 border border-gray-300 rounded-lg text-xs sm:text-sm font-semibold text-gray-700 hover:bg-gray-50 transition-colors bg-white"
                 >
                   ↻ Refresh
@@ -6362,7 +6377,7 @@
 
                     <button
                       type="button"
-                      onClick={() => fetchMySessionBundleFromFirebase()}
+                      onClick={() => handleManualBundleRefresh()}
                       className="flex items-center gap-1.5 px-3 py-1 border border-gray-300 rounded-lg text-xs sm:text-sm font-semibold text-gray-700 hover:bg-gray-50 transition-colors"
                     >
                       ↻ Refresh
