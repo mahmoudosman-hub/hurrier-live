@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.43
+// @version      10.44
 // @description  [v10.40] Fix: per-session header totals were the UNION of every open session's zones combined, not this session's own zones — a 2-zone session saw the grand total across all sessions
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.43";
+  const SCRIPT_VERSION = "10.44";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1696,8 +1696,9 @@
             const sessTotal =
               res.dataIntegrity === "complete"
                 ? sessRecords.length
-                : Math.round(
-                    res.serverTotal * (sessRecords.length / Math.max(1, res.records.length))
+                : Math.max(
+                    sessRecords.length,
+                    Math.round(res.serverTotal * (sessRecords.length / Math.max(1, res.records.length)))
                   );
 
             // Heartbeat and meta (tiny, always written) live in their own sub-paths so the
