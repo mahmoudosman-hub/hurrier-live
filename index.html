@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.53 -->
+<!-- Hurrier Live Operations Dashboard v10.54 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.53</title>
+  <title>Hurrier Live Operations Dashboard v10.54</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -39,14 +39,14 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.53...
+      Loading Hurrier Live Operations Dashboard v10.54...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.53";
+    const APP_VERSION = "10.54";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -3054,7 +3054,10 @@
           });
         }
 
-        return list;
+        // Always most-overdue-first, least-urgent-last — the list no longer arrives as one
+        // already-ordered array per cycle (each order is its own add/change event now), so
+        // without an explicit sort the display order would just be arrival order.
+        return [...list].sort((a, b) => (a.deadlineMs || 0) - (b.deadlineMs || 0));
       }, [
         baseTabDeliveries,
         activeQuickFilter,
@@ -5071,13 +5074,7 @@
               ) : (
                 paginatedDeliveries.map((item) => {
                   const isNegative = item.deadline.includes("-") || item.deadline === "Late";
-                  const posMinsMatch = !isNegative ? /^(\d+)min$/.exec(item.deadline) : null;
-                  const posMins = posMinsMatch ? Number(posMinsMatch[1]) : 0;
-                  const deadlineColor = isNegative
-                    ? "bg-[#e53935] text-white"
-                    : posMins > 5 && posMins <= 20
-                    ? "bg-[#f59e0b] text-white"
-                    : "bg-gray-100 text-gray-800";
+                  const deadlineColor = isNegative ? "bg-[#e53935] text-white" : "bg-gray-100 text-gray-800";
 
                   const prioritizedZones = [...(item.zonesList || [])].sort((a, b) => {
                     const aMatch = selectedZoneNames.some((s) => normalizeText(a).toLowerCase().includes(s));
@@ -5296,13 +5293,7 @@
                   ) : (
                     paginatedDeliveries.map((item) => {
                       const isNegative = item.deadline.includes("-") || item.deadline === "Late";
-                      const posMinsMatch = !isNegative ? /^(\d+)min$/.exec(item.deadline) : null;
-                      const posMins = posMinsMatch ? Number(posMinsMatch[1]) : 0;
-                      const deadlineColor = isNegative
-                        ? "bg-[#e53935] text-white"
-                        : posMins > 5 && posMins <= 20
-                        ? "bg-[#f59e0b] text-white"
-                        : "bg-gray-100 text-gray-800";
+                      const deadlineColor = isNegative ? "bg-[#e53935] text-white" : "bg-gray-100 text-gray-800";
 
                       const prioritizedZones = [...(item.zonesList || [])].sort((a, b) => {
                         const aMatch = selectedZoneNames.some((s) => normalizeText(a).toLowerCase().includes(s));
