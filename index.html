@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.48 -->
+<!-- Hurrier Live Operations Dashboard v10.49 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.48</title>
+  <title>Hurrier Live Operations Dashboard v10.49</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -39,14 +39,14 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.48...
+      Loading Hurrier Live Operations Dashboard v10.49...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.48";
+    const APP_VERSION = "10.49";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -1699,7 +1699,6 @@
       const [isCourierModalRefreshing, setIsCourierModalRefreshing] = useState(false);
 
       const [selectedOrderUids, setSelectedOrderUids] = useState(() => new Set());
-      const [copyingFollowupState, setCopyingFollowupState] = useState("");
       const [copiedText, setCopiedText] = useState("");
 
       const [riderSearchReq, setRiderSearchReq] = useState(null);
@@ -2702,49 +2701,59 @@
       }, []);
 
       const handleCopySingleFollowup = useCallback(
-        async (e, item) => {
+        (e, item) => {
           if (e) e.stopPropagation();
           if (!hasValidAssignedRider(item)) return;
-          setCopyingFollowupState(`single:${item.uid}`);
-          let phone = knownCouriersMeta[item.courierId]?.phone || "";
+          const phone = knownCouriersMeta[item.courierId]?.phone || "";
           if (!phone && item.courierId) {
-            const fetched = await fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
-            const cObj = unwrapCourierRecord(fetched);
-            phone = normalizeText(
-              fetched?.normalized?.phone || cObj.phone_number || cObj.mobile || cObj.phone || ""
-            );
+            fetchCourierDetailsOnDemand(item.courierId, item.courier, false)
+              .then((fetched) => {
+                const cObj = unwrapCourierRecord(fetched);
+                const fetchedPhone = normalizeText(
+                  fetched?.normalized?.phone || cObj.phone_number || cObj.mobile || cObj.phone || ""
+                );
+                if (!fetchedPhone) return;
+                setKnownCouriersMeta((prev) => ({
+                  ...prev,
+                  [item.courierId]: { ...prev[item.courierId], phone: fetchedPhone }
+                }));
+              })
+              .catch(() => {});
           }
           copyToClipboard(`followup:${item.uid}`, formatFollowupBlock(item, phone));
-          setCopyingFollowupState("");
         },
         [hasValidAssignedRider, knownCouriersMeta, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]
       );
 
       const handleCopyBulkFollowup = useCallback(
-        async (mode, itemsList) => {
+        (mode, itemsList) => {
           if (!Array.isArray(itemsList) || itemsList.length === 0) return;
-          setCopyingFollowupState(`loading:${mode}`);
-          // All the needed phone-number lookups are kicked off together instead of one
-          // at a time — previously this awaited each order in sequence, so N selected
-          // orders with uncached couriers meant up to N separate ~6s round trips stacked
-          // back to back (a few minutes for a handful of orders). The feeder's request
-          // queue now gives each courier its own slot, so they resolve together instead.
-          const blocks = await Promise.all(
-            itemsList.map(async (item) => {
-              let phone = knownCouriersMeta[item.courierId]?.phone || "";
-              if (!phone && item.courierId) {
-                const fetched = await fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
+          // Copy immediately, synchronously, using whatever phone numbers are already
+          // cached — this is what lets the browser accept it as a genuine, direct result
+          // of the click. Any order whose courier isn't cached yet gets "غير مسجل" this
+          // time; its lookup is kicked off in the background (fire-and-forget) purely to
+          // warm the cache for the NEXT copy, since re-writing the clipboard after that
+          // finishes wouldn't count as user-initiated either and would silently fail too.
+          const blocks = itemsList.map((item) => {
+            const phone = knownCouriersMeta[item.courierId]?.phone || "";
+            if (!phone && item.courierId) {
+              fetchCourierDetailsOnDemand(item.courierId, item.courier, false)
+              .then((fetched) => {
                 const cObj = unwrapCourierRecord(fetched);
-                phone = normalizeText(
+                const fetchedPhone = normalizeText(
                   fetched?.normalized?.phone || cObj.phone_number || cObj.mobile || cObj.phone || ""
                 );
-              }
-              return formatFollowupBlock(item, phone);
-            })
-          );
+                if (!fetchedPhone) return;
+                setKnownCouriersMeta((prev) => ({
+                  ...prev,
+                  [item.courierId]: { ...prev[item.courierId], phone: fetchedPhone }
+                }));
+              })
+              .catch(() => {});
+            }
+            return formatFollowupBlock(item, phone);
+          });
           copyToClipboard(`bulk:${mode}`, blocks.join("\n\n--------------------\n\n"));
-          setCopyingFollowupState(`done:${mode}:${itemsList.length}`);
-          setTimeout(() => setCopyingFollowupState(""), 2500);
         },
         [knownCouriersMeta, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]
       );
@@ -4600,14 +4609,11 @@
                     <div className="inline-flex items-center gap-1">
                       <button
                         type="button"
-                        disabled={copyingFollowupState === "loading:selected"}
                         onClick={() => handleCopyBulkFollowup("selected", selectedWithRiderList)}
                         className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm transition-colors flex items-center gap-1.5"
                         title="نسخ كليشة متابعة الرايدر للأوردرات المحددة فقط"
                       >
-                        {copyingFollowupState === "loading:selected"
-                          ? "⏳ جاري سحب أرقام الموبايل..."
-                          : copyingFollowupState?.startsWith("done:selected:")
+                        {copiedText === "bulk:selected"
                           ? `✓ تم نسخ (${selectedWithRiderList.length}) أوردر`
                           : `📋 نسخ المحدد (${selectedWithRiderList.length})`}
                       </button>
@@ -4625,14 +4631,11 @@
                   {delayedWithRiderList.length > 0 && (
                     <button
                       type="button"
-                      disabled={copyingFollowupState === "loading:delayed"}
                       onClick={() => handleCopyBulkFollowup("delayed", delayedWithRiderList)}
                       className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold shadow-sm transition-colors flex items-center gap-1.5"
                       title="نسخ كليشة متابعة الرايدر لكل الأوردرات المتأخرة المعروضة"
                     >
-                      {copyingFollowupState === "loading:delayed"
-                        ? "⏳ جاري سحب الأرقام..."
-                        : copyingFollowupState?.startsWith("done:delayed:")
+                      {copiedText === "bulk:delayed"
                         ? `✓ تم نسخ المتأخرات (${delayedWithRiderList.length})`
                         : `📋 نسخ كل المتأخرات (${delayedWithRiderList.length})`}
                     </button>
@@ -4828,13 +4831,10 @@
                     {delayedWithRiderList.length > 0 && (
                       <button
                         type="button"
-                        disabled={copyingFollowupState === "loading:delayed"}
                         onClick={() => handleCopyBulkFollowup("delayed", delayedWithRiderList)}
                         className="px-2.5 py-1.5 rounded-lg bg-red-600 text-white font-bold"
                       >
-                        {copyingFollowupState === "loading:delayed"
-                          ? "⏳ جاري السحب..."
-                          : copyingFollowupState?.startsWith("done:delayed:")
+                        {copiedText === "bulk:delayed"
                           ? `✓ تم نسخ (${delayedWithRiderList.length})`
                           : `📋 نسخ كل المتأخرات (${delayedWithRiderList.length})`}
                       </button>
@@ -5088,9 +5088,7 @@
                                   : "bg-blue-50 text-blue-700 border-blue-200"
                               }`}
                             >
-                              {copyingFollowupState === `single:${item.uid}`
-                                ? "⏳"
-                                : copiedText === `followup:${item.uid}`
+                              {copiedText === `followup:${item.uid}`
                                 ? "✓ تم"
                                 : "📋 متابعة"}
                             </button>
@@ -5175,13 +5173,10 @@
               <div className="fixed bottom-0 inset-x-0 z-40 md:hidden bg-slate-900/95 backdrop-blur border-t border-slate-700 px-4 py-3 flex items-center justify-between gap-2 shadow-2xl">
                 <button
                   type="button"
-                  disabled={copyingFollowupState === "loading:selected"}
                   onClick={() => handleCopyBulkFollowup("selected", selectedWithRiderList)}
                   className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 active:bg-emerald-700 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2"
                 >
-                  {copyingFollowupState === "loading:selected"
-                    ? "⏳ جاري سحب أرقام الموبايل..."
-                    : copyingFollowupState?.startsWith("done:selected:")
+                  {copiedText === "bulk:selected"
                     ? `✓ تم نسخ (${selectedWithRiderList.length}) أوردر`
                     : `📋 نسخ المحدد (${selectedWithRiderList.length})`}
                 </button>
@@ -5325,9 +5320,7 @@
                                         : "bg-gray-50 hover:bg-blue-50 text-gray-600 hover:text-blue-700 border-gray-200"
                                     }`}
                                   >
-                                    {copyingFollowupState === `single:${item.uid}`
-                                      ? "⏳"
-                                      : copiedText === `followup:${item.uid}`
+                                    {copiedText === `followup:${item.uid}`
                                       ? "✓ Copied"
                                       : "📋"}
                                   </button>
