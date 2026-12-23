@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.45 -->
+<!-- Hurrier Live Operations Dashboard v10.46 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.45</title>
+  <title>Hurrier Live Operations Dashboard v10.46</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -39,14 +39,14 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.45...
+      Loading Hurrier Live Operations Dashboard v10.46...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.45";
+    const APP_VERSION = "10.46";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -2191,140 +2191,178 @@
       }, [authState, isZoneSetupConfirmed, selectedZoneIds, sessionId, currentUser, employeeName, activeTab, dbFetch]);
 
       // Fetch Session Bundle from Firebase (/session_bundles/{sessionId})
-      const applyBundleToState = useCallback((bundle) => {
-          if (!bundle) {
-            setConnectionStatus("waiting");
-            return;
-          }
+      // heartbeat and meta are written together every cycle (small, cheap) but arrive from
+      // TWO separate listeners below — each keeps the other's latest known value in a ref so
+      // either one firing can apply both without needing the piece that didn't just change.
+      const latestHeartbeatRef = useRef(null);
+      const latestMetaRef = useRef(null);
 
-          setConnectionStatus("live");
-          if (bundle.scriptVersion) {
-            setFeederScriptVersion(String(bundle.scriptVersion));
-          }
-          if (bundle.updatedAt) {
-            setLastSyncTime(formatExactTimeSeconds(bundle.updatedAt));
-            setLastBundleUpdatedAt(Number(bundle.updatedAt) || Date.now());
-          }
-          if (typeof bundle.cycleDurationMs === "number") {
-            setLastCycleDurationMs(bundle.cycleDurationMs);
-          }
+      const applyHeartbeatAndMeta = useCallback(() => {
+        const heartbeat = latestHeartbeatRef.current;
+        const meta = latestMetaRef.current;
+        if (!heartbeat && !meta) {
+          setConnectionStatus("waiting");
+          return;
+        }
+        setConnectionStatus("live");
+        if (meta?.scriptVersion) setFeederScriptVersion(String(meta.scriptVersion));
+        if (heartbeat?.updatedAt) {
+          setLastSyncTime(formatExactTimeSeconds(heartbeat.updatedAt));
+          setLastBundleUpdatedAt(Number(heartbeat.updatedAt) || Date.now());
+        }
+        if (typeof heartbeat?.cycleDurationMs === "number") {
+          setLastCycleDurationMs(heartbeat.cycleDurationMs);
+        }
+        if (meta?.counts && typeof meta.counts === "object") setTabCounts(meta.counts);
+        if (meta?.serverTotals && typeof meta.serverTotals === "object") {
+          setServerTabTotals(meta.serverTotals);
+        }
+        if (meta?.fetchedTotals && typeof meta.fetchedTotals === "object") {
+          setFetchedTabTotals(meta.fetchedTotals);
+        }
+        if (meta?.dataIntegrity && typeof meta.dataIntegrity === "object") {
+          setDataIntegrityByTab(meta.dataIntegrity);
+        }
+        if (Array.isArray(meta?.activeViewers)) setActiveViewersList(meta.activeViewers);
+        if (Array.isArray(meta?.zoneStats)) setZoneStatsSnapshot(meta.zoneStats);
+      }, []);
 
-          const mappedDeliveries = [];
-          const tabRecs = bundle.tabRecords || {};
-          Object.entries(tabRecs).forEach(([tName, recs]) => {
-            if (Array.isArray(recs)) {
-              recs.forEach((r, idx) => {
-                mappedDeliveries.push({
-                  ...mapHurrierDeliveryRecord(r, tName, idx),
-                  tabName: tName
-                });
-              });
-            }
+      // Each tab's records are a SEPARATE listener (see the effect below), so only the tab
+      // that actually changed gets re-mapped and re-rendered — the other two tabs' rows in
+      // state are left untouched rather than every tab being rebuilt on every update.
+      const applyTabRecords = useCallback((tabName, recs) => {
+        const list = Array.isArray(recs) ? recs : [];
+        const mapped = list.map((r, idx) => ({
+          ...mapHurrierDeliveryRecord(r, tabName, idx),
+          tabName
+        }));
+        setDeliveries((prev) => [...prev.filter((d) => d.tabName !== tabName), ...mapped]);
+      }, []);
+
+      const applyCouriers = useCallback((couriersArr) => {
+        const list = Array.isArray(couriersArr) ? couriersArr : [];
+        setActiveCouriersList(list);
+        setKnownCouriersMeta((prev) => {
+          const next = { ...prev };
+          list.forEach((c) => {
+            const cid = String(c.id || c.courier_id || "");
+            if (!cid) return;
+            const incomingStatus = String(c.status || "").trim();
+            next[cid] = {
+              ...next[cid],
+              courierId: cid,
+              name: normalizeText(c.name || c.courier_name || next[cid]?.name || ""),
+              userId: String(c.user_id || next[cid]?.userId || ""),
+              phone: normalizeText(c.phone_number || next[cid]?.phone || ""),
+              rawStatus: incomingStatus || next[cid]?.rawStatus || "",
+              status: incomingStatus || next[cid]?.status || "",
+              statusUntil: c.status_until || next[cid]?.statusUntil || "",
+              performedBy: c.performed_by || next[cid]?.performedBy || "",
+              statusReason: c.status_reason || next[cid]?.statusReason || "",
+              contract: c.contract_type || next[cid]?.contract || "",
+              vehicle: c.vehicle_full || c.vehicle_type || next[cid]?.vehicle || ""
+            };
           });
-          setDeliveries(mappedDeliveries);
-
-          const cutoff2h = Date.now() - 2 * 3600 * 1000;
-          if (Array.isArray(bundle.completedRecords)) {
-            if (bundle.completedRecords.length > 0) {
-              const mappedComp = bundle.completedRecords
-                .map(mapHurrierCompletedRecord)
-                .filter(
-                  (item) =>
-                    !item.orderStatus.includes("cancel") &&
-                    item.completedTimestamp >= cutoff2h
-                );
-              setCompletedOrders(mappedComp);
-            } else if (Number(bundle.completedLastSweepAt || 0) > 0) {
-              setCompletedOrders([]);
-            }
-          } else {
-            setCompletedOrders((prev) =>
-              prev.filter((item) => item.completedTimestamp >= cutoff2h)
-            );
-          }
-          setIsCompletedLoading(Boolean(bundle.completedSyncing));
-          if (bundle.completedLastSweepAt) {
-            setCompletedLastSweepAt(Number(bundle.completedLastSweepAt));
-          }
-
-          if (Array.isArray(bundle.couriers)) {
-            setActiveCouriersList(bundle.couriers);
-            setKnownCouriersMeta((prev) => {
-              const next = { ...prev };
-              bundle.couriers.forEach((c) => {
-                const cid = String(c.id || c.courier_id || "");
-                if (!cid) return;
-                const incomingStatus = String(c.status || "").trim();
-                next[cid] = {
-                  ...next[cid],
-                  courierId: cid,
-                  name: normalizeText(c.name || c.courier_name || next[cid]?.name || ""),
-                  userId: String(c.user_id || next[cid]?.userId || ""),
-                  phone: normalizeText(c.phone_number || next[cid]?.phone || ""),
-                  rawStatus: incomingStatus || next[cid]?.rawStatus || "",
-                  status: incomingStatus || next[cid]?.status || "",
-                  statusUntil: c.status_until || next[cid]?.statusUntil || "",
-                  performedBy: c.performed_by || next[cid]?.performedBy || "",
-                  statusReason: c.status_reason || next[cid]?.statusReason || "",
-                  contract: c.contract_type || next[cid]?.contract || "",
-                  vehicle: c.vehicle_full || c.vehicle_type || next[cid]?.vehicle || ""
-                };
-              });
-              return next;
-            });
-          }
-
-          if (Array.isArray(bundle.zoneStats)) {
-            setZoneStatsSnapshot(bundle.zoneStats);
-          }
-          if (bundle.counts && typeof bundle.counts === "object") {
-            setTabCounts(bundle.counts);
-          }
-          if (bundle.serverTotals && typeof bundle.serverTotals === "object") {
-            setServerTabTotals(bundle.serverTotals);
-          }
-          if (bundle.fetchedTotals && typeof bundle.fetchedTotals === "object") {
-            setFetchedTabTotals(bundle.fetchedTotals);
-          }
-          if (bundle.dataIntegrity && typeof bundle.dataIntegrity === "object") {
-            setDataIntegrityByTab(bundle.dataIntegrity);
-          }
-          if (Array.isArray(bundle.activeViewers)) {
-            setActiveViewersList(bundle.activeViewers);
-          }
+          return next;
+        });
       }, []);
 
       const handleManualBundleRefresh = useCallback(() => {
         if (authState !== "authorized" || !isZoneSetupConfirmed || selectedZoneIds.length === 0) return;
-        window.firebase
-          .database()
-          .ref(`/session_bundles/${sessionId}`)
-          .once("value")
-          .then((snapshot) => applyBundleToState(snapshot.val()))
+        const base = window.firebase.database().ref(`/session_bundles/${sessionId}`);
+        Promise.all([
+          base.child("heartbeat").once("value"),
+          base.child("meta").once("value"),
+          base.child("tabRecords/Active").once("value"),
+          base.child("tabRecords/Dispatched").once("value"),
+          base.child("tabRecords/Queued").once("value"),
+          base.child("couriers").once("value")
+        ])
+          .then(([hb, meta, act, disp, queued, couriers]) => {
+            latestHeartbeatRef.current = hb.val();
+            latestMetaRef.current = meta.val();
+            applyHeartbeatAndMeta();
+            applyTabRecords("Active", act.val());
+            applyTabRecords("Dispatched", disp.val());
+            applyTabRecords("Queued", queued.val());
+            applyCouriers(couriers.val());
+          })
           .catch((err) => {
             console.error("Manual refresh error:", err);
             setConnectionStatus("error");
           });
-      }, [authState, isZoneSetupConfirmed, selectedZoneIds, sessionId, applyBundleToState]);
+      }, [
+        authState,
+        isZoneSetupConfirmed,
+        selectedZoneIds,
+        sessionId,
+        applyHeartbeatAndMeta,
+        applyTabRecords,
+        applyCouriers
+      ]);
 
+      // Separate listeners instead of one on the whole bundle: Firebase's "value" event
+      // always sends the COMPLETE current contents of whatever path is being listened to,
+      // even when only one small field under it changed — so listening to the whole bundle
+      // meant every heartbeat tick re-sent every tab's full record list too. Splitting the
+      // heavy tabs/couriers from the small heartbeat/meta means each only arrives when that
+      // specific piece actually changes.
       useEffect(() => {
         if (authState !== "authorized" || !isZoneSetupConfirmed || selectedZoneIds.length === 0) return;
-        let bundleRef;
+        let base;
         try {
-          bundleRef = window.firebase.database().ref(`/session_bundles/${sessionId}`);
+          base = window.firebase.database().ref(`/session_bundles/${sessionId}`);
         } catch (err) {
           console.error("Realtime listener init error:", err);
           setConnectionStatus("error");
           return;
         }
-        const onBundleValue = (snapshot) => applyBundleToState(snapshot.val());
-        const onBundleError = (err) => {
-          console.error("Realtime listener error:", err);
+
+        const onError = (label) => (err) => {
+          console.error(`Realtime listener error (${label}):`, err);
           setConnectionStatus("error");
         };
-        bundleRef.on("value", onBundleValue, onBundleError);
-        return () => bundleRef.off("value", onBundleValue);
-      }, [authState, isZoneSetupConfirmed, selectedZoneIds, sessionId, applyBundleToState]);
+
+        const heartbeatRef = base.child("heartbeat");
+        const onHeartbeat = (snap) => {
+          latestHeartbeatRef.current = snap.val();
+          applyHeartbeatAndMeta();
+        };
+        heartbeatRef.on("value", onHeartbeat, onError("heartbeat"));
+
+        const metaRef = base.child("meta");
+        const onMeta = (snap) => {
+          latestMetaRef.current = snap.val();
+          applyHeartbeatAndMeta();
+        };
+        metaRef.on("value", onMeta, onError("meta"));
+
+        const tabRefs = ["Active", "Dispatched", "Queued"].map((tabName) => {
+          const ref = base.child(`tabRecords/${tabName}`);
+          const handler = (snap) => applyTabRecords(tabName, snap.val());
+          ref.on("value", handler, onError(`tabRecords/${tabName}`));
+          return { ref, handler };
+        });
+
+        const couriersRef = base.child("couriers");
+        const onCouriers = (snap) => applyCouriers(snap.val());
+        couriersRef.on("value", onCouriers, onError("couriers"));
+
+        return () => {
+          heartbeatRef.off("value", onHeartbeat);
+          metaRef.off("value", onMeta);
+          tabRefs.forEach(({ ref, handler }) => ref.off("value", handler));
+          couriersRef.off("value", onCouriers);
+        };
+      }, [
+        authState,
+        isZoneSetupConfirmed,
+        selectedZoneIds,
+        sessionId,
+        applyHeartbeatAndMeta,
+        applyTabRecords,
+        applyCouriers
+      ]);
 
       // On-demand Order Detail Fetching (Per-Order Queue + Fast 150ms Polling & Auto-Retry)
       const hoverPrefetchTimerRef = useRef(null);
