@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.51 -->
+<!-- Hurrier Live Operations Dashboard v10.52 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.51</title>
+  <title>Hurrier Live Operations Dashboard v10.52</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -39,14 +39,14 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.51...
+      Loading Hurrier Live Operations Dashboard v10.52...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.51";
+    const APP_VERSION = "10.52";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -467,6 +467,23 @@
         return `${sign}${h}h ${m}min`;
       }
       return `${sign}${absMins}min`;
+    }
+
+    // The deadline countdown changes purely from time passing, not from anything about the
+    // order itself changing — so once an order stops being rewritten (Phase 2 only rewrites
+    // what actually changed), its displayed countdown would otherwise freeze at whatever it
+    // was the last time the order WAS rewritten, drifting away from Hurrier's own live value.
+    // This recomputes just the two deadline-derived fields from the order's raw data, so a
+    // periodic client-side tick (see the effect below) can refresh them with no new Firebase
+    // write needed.
+    function computeDeadlineFields(rawRecord) {
+      const order = rawRecord?.order || {};
+      const isPreorder = Boolean(order.is_pre_order || order.is_preorder);
+      const deadlineIso =
+        order.scheduled_dropoff_at || order.scheduled_drop_off_at || order.scheduled_pickup_at || "";
+      const parsedDeadlineMs = deadlineIso ? new Date(deadlineIso).getTime() : NaN;
+      const deadlineMs = Number.isNaN(parsedDeadlineMs) ? Number.MAX_SAFE_INTEGER : parsedDeadlineMs;
+      return { deadline: formatRelativeDeadline(deadlineIso, isPreorder), deadlineMs };
     }
 
     function formatDiffBetweenIsos(scheduledIso, estimatedIso) {
@@ -2234,7 +2251,8 @@
         const mapped = {
           ...mapHurrierDeliveryRecord(rawRecord, tabName, 0),
           tabName,
-          __recordKey: recordKey
+          __recordKey: recordKey,
+          __rawRecord: rawRecord
         };
         setDeliveries((prev) => {
           const byKey = prev.findIndex((d) => d.tabName === tabName && d.__recordKey === recordKey);
@@ -2420,6 +2438,23 @@
         applyCourierUpsert,
         applyCourierRemove
       ]);
+
+      useEffect(() => {
+        const timer = setInterval(() => {
+          setDeliveries((prev) => {
+            let changed = false;
+            const next = prev.map((d) => {
+              if (!d.__rawRecord) return d;
+              const fresh = computeDeadlineFields(d.__rawRecord);
+              if (fresh.deadline === d.deadline) return d;
+              changed = true;
+              return { ...d, ...fresh };
+            });
+            return changed ? next : prev;
+          });
+        }, 20000);
+        return () => clearInterval(timer);
+      }, []);
 
       // On-demand Order Detail Fetching (Per-Order Queue + Fast 150ms Polling & Auto-Retry)
       const hoverPrefetchTimerRef = useRef(null);
