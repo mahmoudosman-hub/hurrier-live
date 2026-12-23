@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.49 -->
+<!-- Hurrier Live Operations Dashboard v10.50 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.49</title>
+  <title>Hurrier Live Operations Dashboard v10.50</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -39,14 +39,14 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.49...
+      Loading Hurrier Live Operations Dashboard v10.50...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.49";
+    const APP_VERSION = "10.50";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -2237,7 +2237,11 @@
           __recordKey: recordKey
         };
         setDeliveries((prev) => {
-          const idx = prev.findIndex((d) => d.tabName === tabName && d.__recordKey === recordKey);
+          const byKey = prev.findIndex((d) => d.tabName === tabName && d.__recordKey === recordKey);
+          const idx =
+            byKey !== -1
+              ? byKey
+              : prev.findIndex((d) => d.tabName === tabName && d.uid === mapped.uid);
           if (idx === -1) return [...prev, mapped];
           const next = prev.slice();
           next[idx] = mapped;
@@ -2254,7 +2258,14 @@
       const applyCourierUpsert = useCallback((recordKey, c) => {
         if (!c) return;
         setActiveCouriersList((prev) => {
-          const idx = prev.findIndex((x) => x.__recordKey === recordKey);
+          const cidForMatch = String(c.id || c.courier_id || c.user_id || "");
+          const byKey = prev.findIndex((x) => x.__recordKey === recordKey);
+          const idx =
+            byKey !== -1
+              ? byKey
+              : prev.findIndex(
+                  (x) => cidForMatch && String(x.id || x.courier_id || x.user_id || "") === cidForMatch
+                );
           const withKey = { ...c, __recordKey: recordKey };
           if (idx === -1) return [...prev, withKey];
           const next = prev.slice();
