@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.49 -->
+<!-- Hurrier Live Operations Dashboard v10.46 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.49</title>
+  <title>Hurrier Live Operations Dashboard v10.46</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -39,14 +39,14 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.49...
+      Loading Hurrier Live Operations Dashboard v10.46...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.49";
+    const APP_VERSION = "10.46";
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -1699,6 +1699,7 @@
       const [isCourierModalRefreshing, setIsCourierModalRefreshing] = useState(false);
 
       const [selectedOrderUids, setSelectedOrderUids] = useState(() => new Set());
+      const [copyingFollowupState, setCopyingFollowupState] = useState("");
       const [copiedText, setCopiedText] = useState("");
 
       const [riderSearchReq, setRiderSearchReq] = useState(null);
@@ -2229,63 +2230,41 @@
       // Each tab's records are a SEPARATE listener (see the effect below), so only the tab
       // that actually changed gets re-mapped and re-rendered — the other two tabs' rows in
       // state are left untouched rather than every tab being rebuilt on every update.
-      const applyTabRecordUpsert = useCallback((tabName, recordKey, rawRecord) => {
-        if (!rawRecord) return;
-        const mapped = {
-          ...mapHurrierDeliveryRecord(rawRecord, tabName, 0),
-          tabName,
-          __recordKey: recordKey
-        };
-        setDeliveries((prev) => {
-          const idx = prev.findIndex((d) => d.tabName === tabName && d.__recordKey === recordKey);
-          if (idx === -1) return [...prev, mapped];
-          const next = prev.slice();
-          next[idx] = mapped;
-          return next;
-        });
+      const applyTabRecords = useCallback((tabName, recs) => {
+        const list = Array.isArray(recs) ? recs : [];
+        const mapped = list.map((r, idx) => ({
+          ...mapHurrierDeliveryRecord(r, tabName, idx),
+          tabName
+        }));
+        setDeliveries((prev) => [...prev.filter((d) => d.tabName !== tabName), ...mapped]);
       }, []);
 
-      const applyTabRecordRemove = useCallback((tabName, recordKey) => {
-        setDeliveries((prev) =>
-          prev.filter((d) => !(d.tabName === tabName && d.__recordKey === recordKey))
-        );
-      }, []);
-
-      const applyCourierUpsert = useCallback((recordKey, c) => {
-        if (!c) return;
-        setActiveCouriersList((prev) => {
-          const idx = prev.findIndex((x) => x.__recordKey === recordKey);
-          const withKey = { ...c, __recordKey: recordKey };
-          if (idx === -1) return [...prev, withKey];
-          const next = prev.slice();
-          next[idx] = withKey;
-          return next;
-        });
-        const cid = String(c.id || c.courier_id || "");
-        if (!cid) return;
+      const applyCouriers = useCallback((couriersArr) => {
+        const list = Array.isArray(couriersArr) ? couriersArr : [];
+        setActiveCouriersList(list);
         setKnownCouriersMeta((prev) => {
           const next = { ...prev };
-          const incomingStatus = String(c.status || "").trim();
-          next[cid] = {
-            ...next[cid],
-            courierId: cid,
-            name: normalizeText(c.name || c.courier_name || next[cid]?.name || ""),
-            userId: String(c.user_id || next[cid]?.userId || ""),
-            phone: normalizeText(c.phone_number || next[cid]?.phone || ""),
-            rawStatus: incomingStatus || next[cid]?.rawStatus || "",
-            status: incomingStatus || next[cid]?.status || "",
-            statusUntil: c.status_until || next[cid]?.statusUntil || "",
-            performedBy: c.performed_by || next[cid]?.performedBy || "",
-            statusReason: c.status_reason || next[cid]?.statusReason || "",
-            contract: c.contract_type || next[cid]?.contract || "",
-            vehicle: c.vehicle_full || c.vehicle_type || next[cid]?.vehicle || ""
-          };
+          list.forEach((c) => {
+            const cid = String(c.id || c.courier_id || "");
+            if (!cid) return;
+            const incomingStatus = String(c.status || "").trim();
+            next[cid] = {
+              ...next[cid],
+              courierId: cid,
+              name: normalizeText(c.name || c.courier_name || next[cid]?.name || ""),
+              userId: String(c.user_id || next[cid]?.userId || ""),
+              phone: normalizeText(c.phone_number || next[cid]?.phone || ""),
+              rawStatus: incomingStatus || next[cid]?.rawStatus || "",
+              status: incomingStatus || next[cid]?.status || "",
+              statusUntil: c.status_until || next[cid]?.statusUntil || "",
+              performedBy: c.performed_by || next[cid]?.performedBy || "",
+              statusReason: c.status_reason || next[cid]?.statusReason || "",
+              contract: c.contract_type || next[cid]?.contract || "",
+              vehicle: c.vehicle_full || c.vehicle_type || next[cid]?.vehicle || ""
+            };
+          });
           return next;
         });
-      }, []);
-
-      const applyCourierRemove = useCallback((recordKey) => {
-        setActiveCouriersList((prev) => prev.filter((x) => x.__recordKey !== recordKey));
       }, []);
 
       const handleManualBundleRefresh = useCallback(() => {
@@ -2303,19 +2282,10 @@
             latestHeartbeatRef.current = hb.val();
             latestMetaRef.current = meta.val();
             applyHeartbeatAndMeta();
-            // A manual refresh is a one-off full read (not a listener), so it still gets
-            // the whole object back — walk its children the same way child_added would.
-            const applyWholeTab = (tabName, snap) => {
-              snap.forEach((childSnap) => {
-                applyTabRecordUpsert(tabName, childSnap.key, childSnap.val());
-              });
-            };
-            applyWholeTab("Active", act);
-            applyWholeTab("Dispatched", disp);
-            applyWholeTab("Queued", queued);
-            couriers.forEach((childSnap) => {
-              applyCourierUpsert(childSnap.key, childSnap.val());
-            });
+            applyTabRecords("Active", act.val());
+            applyTabRecords("Dispatched", disp.val());
+            applyTabRecords("Queued", queued.val());
+            applyCouriers(couriers.val());
           })
           .catch((err) => {
             console.error("Manual refresh error:", err);
@@ -2327,16 +2297,16 @@
         selectedZoneIds,
         sessionId,
         applyHeartbeatAndMeta,
-        applyTabRecordUpsert,
-        applyCourierUpsert
+        applyTabRecords,
+        applyCouriers
       ]);
 
       // Separate listeners instead of one on the whole bundle: Firebase's "value" event
       // always sends the COMPLETE current contents of whatever path is being listened to,
-      // even when only one small field under it changed. For the heavy parts (each tab's
-      // orders, the courier list) we go a step further and listen for individual CHILD
-      // events (child_added/child_changed/child_removed) instead of "value" — so only the
-      // one order or courier that actually changed is ever sent down, not the whole tab.
+      // even when only one small field under it changed — so listening to the whole bundle
+      // meant every heartbeat tick re-sent every tab's full record list too. Splitting the
+      // heavy tabs/couriers from the small heartbeat/meta means each only arrives when that
+      // specific piece actually changes.
       useEffect(() => {
         if (authState !== "authorized" || !isZoneSetupConfirmed || selectedZoneIds.length === 0) return;
         let base;
@@ -2369,34 +2339,20 @@
 
         const tabRefs = ["Active", "Dispatched", "Queued"].map((tabName) => {
           const ref = base.child(`tabRecords/${tabName}`);
-          const onAdded = (snap) => applyTabRecordUpsert(tabName, snap.key, snap.val());
-          const onChanged = (snap) => applyTabRecordUpsert(tabName, snap.key, snap.val());
-          const onRemoved = (snap) => applyTabRecordRemove(tabName, snap.key);
-          ref.on("child_added", onAdded, onError(`tabRecords/${tabName}:added`));
-          ref.on("child_changed", onChanged, onError(`tabRecords/${tabName}:changed`));
-          ref.on("child_removed", onRemoved, onError(`tabRecords/${tabName}:removed`));
-          return { ref, onAdded, onChanged, onRemoved };
+          const handler = (snap) => applyTabRecords(tabName, snap.val());
+          ref.on("value", handler, onError(`tabRecords/${tabName}`));
+          return { ref, handler };
         });
 
         const couriersRef = base.child("couriers");
-        const onCourierAdded = (snap) => applyCourierUpsert(snap.key, snap.val());
-        const onCourierChanged = (snap) => applyCourierUpsert(snap.key, snap.val());
-        const onCourierRemoved = (snap) => applyCourierRemove(snap.key);
-        couriersRef.on("child_added", onCourierAdded, onError("couriers:added"));
-        couriersRef.on("child_changed", onCourierChanged, onError("couriers:changed"));
-        couriersRef.on("child_removed", onCourierRemoved, onError("couriers:removed"));
+        const onCouriers = (snap) => applyCouriers(snap.val());
+        couriersRef.on("value", onCouriers, onError("couriers"));
 
         return () => {
           heartbeatRef.off("value", onHeartbeat);
           metaRef.off("value", onMeta);
-          tabRefs.forEach(({ ref, onAdded, onChanged, onRemoved }) => {
-            ref.off("child_added", onAdded);
-            ref.off("child_changed", onChanged);
-            ref.off("child_removed", onRemoved);
-          });
-          couriersRef.off("child_added", onCourierAdded);
-          couriersRef.off("child_changed", onCourierChanged);
-          couriersRef.off("child_removed", onCourierRemoved);
+          tabRefs.forEach(({ ref, handler }) => ref.off("value", handler));
+          couriersRef.off("value", onCouriers);
         };
       }, [
         authState,
@@ -2404,10 +2360,8 @@
         selectedZoneIds,
         sessionId,
         applyHeartbeatAndMeta,
-        applyTabRecordUpsert,
-        applyTabRecordRemove,
-        applyCourierUpsert,
-        applyCourierRemove
+        applyTabRecords,
+        applyCouriers
       ]);
 
       // On-demand Order Detail Fetching (Per-Order Queue + Fast 150ms Polling & Auto-Retry)
@@ -2666,16 +2620,13 @@
             : "";
         const shortStatus = statusLabel === "Temporary not working" ? "Break" : statusLabel;
         const statusIcon = statusLabel === "Working" ? "🟢" : "🔴";
-        const L = "\u200E"; // LTR mark — same fix as the order follow-up format
-        const statusLine = untilStr
-          ? `${statusIcon}${L} ${shortStatus} Until ${untilStr}`
-          : `${statusIcon}${L} ${shortStatus}`;
+        const statusLine = untilStr ? `${statusIcon} ${shortStatus} Until ${untilStr}` : `${statusIcon} ${shortStatus}`;
         return [
-          `🏍️${L} ${cName}`,
-          `🆔${L} ${uid || "-"}`,
-          `📱${L} ${phone || "غير مسجل"}`,
+          `🏍️ ${cName}`,
+          `🆔 ${uid || "-"}`,
+          `📱 ${phone || "غير مسجل"}`,
           statusLine,
-          `📍${L} ${c.__zoneName || ""}`
+          `📍 ${c.__zoneName || ""}`
         ].join("\n");
       }, []);
 
@@ -2689,71 +2640,60 @@
       );
 
       const formatFollowupBlock = useCallback((item, phoneStr) => {
-        const L = "\u200E"; // LTR mark — keeps every line's icon pinned to the start even when Arabic text follows it on the same line
         return [
-          `📦${L} ${item.id}`,
-          `🏪${L} ${item.vendor} (VO #${item.vo})`,
-          `🏍️${L} ${item.courier}`,
-          `📱${L} ${phoneStr || "غير مسجل"}`,
-          `⏰${L} Delay: ${item.deadline}`,
-          `📍${L} ${item.status}`
+          `📦 ${item.id}`,
+          `🏪 ${item.vendor} (VO #${item.vo})`,
+          `🏍️ ${item.courier}`,
+          `📱 ${phoneStr || "غير مسجل"}`,
+          `⏰ Delay: ${item.deadline}`,
+          `📍 ${item.status}`
         ].join("\n");
       }, []);
 
       const handleCopySingleFollowup = useCallback(
-        (e, item) => {
+        async (e, item) => {
           if (e) e.stopPropagation();
           if (!hasValidAssignedRider(item)) return;
-          const phone = knownCouriersMeta[item.courierId]?.phone || "";
+          setCopyingFollowupState(`single:${item.uid}`);
+          let phone = knownCouriersMeta[item.courierId]?.phone || "";
           if (!phone && item.courierId) {
-            fetchCourierDetailsOnDemand(item.courierId, item.courier, false)
-              .then((fetched) => {
-                const cObj = unwrapCourierRecord(fetched);
-                const fetchedPhone = normalizeText(
-                  fetched?.normalized?.phone || cObj.phone_number || cObj.mobile || cObj.phone || ""
-                );
-                if (!fetchedPhone) return;
-                setKnownCouriersMeta((prev) => ({
-                  ...prev,
-                  [item.courierId]: { ...prev[item.courierId], phone: fetchedPhone }
-                }));
-              })
-              .catch(() => {});
+            const fetched = await fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
+            const cObj = unwrapCourierRecord(fetched);
+            phone = normalizeText(
+              fetched?.normalized?.phone || cObj.phone_number || cObj.mobile || cObj.phone || ""
+            );
           }
           copyToClipboard(`followup:${item.uid}`, formatFollowupBlock(item, phone));
+          setCopyingFollowupState("");
         },
         [hasValidAssignedRider, knownCouriersMeta, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]
       );
 
       const handleCopyBulkFollowup = useCallback(
-        (mode, itemsList) => {
+        async (mode, itemsList) => {
           if (!Array.isArray(itemsList) || itemsList.length === 0) return;
-          // Copy immediately, synchronously, using whatever phone numbers are already
-          // cached — this is what lets the browser accept it as a genuine, direct result
-          // of the click. Any order whose courier isn't cached yet gets "غير مسجل" this
-          // time; its lookup is kicked off in the background (fire-and-forget) purely to
-          // warm the cache for the NEXT copy, since re-writing the clipboard after that
-          // finishes wouldn't count as user-initiated either and would silently fail too.
-          const blocks = itemsList.map((item) => {
-            const phone = knownCouriersMeta[item.courierId]?.phone || "";
-            if (!phone && item.courierId) {
-              fetchCourierDetailsOnDemand(item.courierId, item.courier, false)
-              .then((fetched) => {
+          setCopyingFollowupState(`loading:${mode}`);
+          // All the needed phone-number lookups are kicked off together instead of one
+          // at a time — previously this awaited each order in sequence, so N selected
+          // orders with uncached couriers meant up to N separate ~6s round trips stacked
+          // back to back (a few minutes for a handful of orders). The feeder's request
+          // queue now gives each courier its own slot, so they resolve together instead.
+          const blocks = await Promise.all(
+            itemsList.map(async (item) => {
+              let phone = knownCouriersMeta[item.courierId]?.phone || "";
+              if (!phone && item.courierId) {
+                const fetched = await fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
                 const cObj = unwrapCourierRecord(fetched);
-                const fetchedPhone = normalizeText(
+                phone = normalizeText(
                   fetched?.normalized?.phone || cObj.phone_number || cObj.mobile || cObj.phone || ""
                 );
-                if (!fetchedPhone) return;
-                setKnownCouriersMeta((prev) => ({
-                  ...prev,
-                  [item.courierId]: { ...prev[item.courierId], phone: fetchedPhone }
-                }));
-              })
-              .catch(() => {});
-            }
-            return formatFollowupBlock(item, phone);
-          });
+              }
+              return formatFollowupBlock(item, phone);
+            })
+          );
           copyToClipboard(`bulk:${mode}`, blocks.join("\n\n--------------------\n\n"));
+          setCopyingFollowupState(`done:${mode}:${itemsList.length}`);
+          setTimeout(() => setCopyingFollowupState(""), 2500);
         },
         [knownCouriersMeta, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]
       );
@@ -4609,11 +4549,14 @@
                     <div className="inline-flex items-center gap-1">
                       <button
                         type="button"
+                        disabled={copyingFollowupState === "loading:selected"}
                         onClick={() => handleCopyBulkFollowup("selected", selectedWithRiderList)}
                         className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold shadow-sm transition-colors flex items-center gap-1.5"
                         title="نسخ كليشة متابعة الرايدر للأوردرات المحددة فقط"
                       >
-                        {copiedText === "bulk:selected"
+                        {copyingFollowupState === "loading:selected"
+                          ? "⏳ جاري سحب أرقام الموبايل..."
+                          : copyingFollowupState?.startsWith("done:selected:")
                           ? `✓ تم نسخ (${selectedWithRiderList.length}) أوردر`
                           : `📋 نسخ المحدد (${selectedWithRiderList.length})`}
                       </button>
@@ -4631,11 +4574,14 @@
                   {delayedWithRiderList.length > 0 && (
                     <button
                       type="button"
+                      disabled={copyingFollowupState === "loading:delayed"}
                       onClick={() => handleCopyBulkFollowup("delayed", delayedWithRiderList)}
                       className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold shadow-sm transition-colors flex items-center gap-1.5"
                       title="نسخ كليشة متابعة الرايدر لكل الأوردرات المتأخرة المعروضة"
                     >
-                      {copiedText === "bulk:delayed"
+                      {copyingFollowupState === "loading:delayed"
+                        ? "⏳ جاري سحب الأرقام..."
+                        : copyingFollowupState?.startsWith("done:delayed:")
                         ? `✓ تم نسخ المتأخرات (${delayedWithRiderList.length})`
                         : `📋 نسخ كل المتأخرات (${delayedWithRiderList.length})`}
                     </button>
@@ -4831,10 +4777,13 @@
                     {delayedWithRiderList.length > 0 && (
                       <button
                         type="button"
+                        disabled={copyingFollowupState === "loading:delayed"}
                         onClick={() => handleCopyBulkFollowup("delayed", delayedWithRiderList)}
                         className="px-2.5 py-1.5 rounded-lg bg-red-600 text-white font-bold"
                       >
-                        {copiedText === "bulk:delayed"
+                        {copyingFollowupState === "loading:delayed"
+                          ? "⏳ جاري السحب..."
+                          : copyingFollowupState?.startsWith("done:delayed:")
                           ? `✓ تم نسخ (${delayedWithRiderList.length})`
                           : `📋 نسخ كل المتأخرات (${delayedWithRiderList.length})`}
                       </button>
@@ -5088,7 +5037,9 @@
                                   : "bg-blue-50 text-blue-700 border-blue-200"
                               }`}
                             >
-                              {copiedText === `followup:${item.uid}`
+                              {copyingFollowupState === `single:${item.uid}`
+                                ? "⏳"
+                                : copiedText === `followup:${item.uid}`
                                 ? "✓ تم"
                                 : "📋 متابعة"}
                             </button>
@@ -5173,10 +5124,13 @@
               <div className="fixed bottom-0 inset-x-0 z-40 md:hidden bg-slate-900/95 backdrop-blur border-t border-slate-700 px-4 py-3 flex items-center justify-between gap-2 shadow-2xl">
                 <button
                   type="button"
+                  disabled={copyingFollowupState === "loading:selected"}
                   onClick={() => handleCopyBulkFollowup("selected", selectedWithRiderList)}
                   className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 active:bg-emerald-700 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2"
                 >
-                  {copiedText === "bulk:selected"
+                  {copyingFollowupState === "loading:selected"
+                    ? "⏳ جاري سحب أرقام الموبايل..."
+                    : copyingFollowupState?.startsWith("done:selected:")
                     ? `✓ تم نسخ (${selectedWithRiderList.length}) أوردر`
                     : `📋 نسخ المحدد (${selectedWithRiderList.length})`}
                 </button>
@@ -5320,7 +5274,9 @@
                                         : "bg-gray-50 hover:bg-blue-50 text-gray-600 hover:text-blue-700 border-gray-200"
                                     }`}
                                   >
-                                    {copiedText === `followup:${item.uid}`
+                                    {copyingFollowupState === `single:${item.uid}`
+                                      ? "⏳"
+                                      : copiedText === `followup:${item.uid}`
                                       ? "✓ Copied"
                                       : "📋"}
                                   </button>
