@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.42
+// @version      10.43
 // @description  [v10.40] Fix: per-session header totals were the UNION of every open session's zones combined, not this session's own zones — a 2-zone session saw the grand total across all sessions
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.42";
+  const SCRIPT_VERSION = "10.43";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1643,6 +1643,14 @@
       let lastWriteError = "";
       let writeOkCount = 0;
 
+      // Couriers are normally matched to a session by their OWN registered starting_point_id,
+      // but a courier can be sent to an order outside that zone — in which case they'd never
+      // show up in this session's courier slice, so the dashboard never gets their phone
+      // cached and has to do a live on-demand lookup every single time an order of theirs is
+      // copied. Collecting every courier_id actually referenced by this session's own visible
+      // orders (across all three statuses) lets the couriers round include them too.
+      const sessionReferencedCourierIds = new Map(targetSessions.map((s) => [s.sessionId, new Set()]));
+
       // The cross-tab "is anyone actually serving the dashboard" signal (used by OTHER
       // feeders — e.g. a second admin's tab, or this same tab on a later cycle — to decide
       // whether to declare an Emergency Takeover) used to only update once, at the very
@@ -1672,6 +1680,13 @@
           targetSessions.map((sess) => {
             const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
             const sessRecords = compact.filter((r) => filterRecordByZones(r, zIds));
+            const referencedSet = sessionReferencedCourierIds.get(sess.sessionId);
+            if (referencedSet) {
+              sessRecords.forEach((r) => {
+                const cid = String(r.courier_id || "").trim();
+                if (cid) referencedSet.add(cid);
+              });
+            }
             // When we trust our own walk (dataIntegrity "complete"), this session's own
             // fetched count IS its true total — no need to touch the union-wide number at
             // all. When we don't (capped/fetch_error), the union total is all we have, so
@@ -1774,8 +1789,11 @@
         targetSessions.map((sess) => {
           const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
           const zSet = new Set(zIds);
-          const sessCouriers = couriersData.couriers.filter((c) =>
-            zSet.has(Number(c.starting_point_id))
+          const referencedSet = sessionReferencedCourierIds.get(sess.sessionId) || new Set();
+          const sessCouriers = couriersData.couriers.filter(
+            (c) =>
+              zSet.has(Number(c.starting_point_id)) ||
+              referencedSet.has(String(c.id || c.courier_id || ""))
           );
 
           const payload = {
