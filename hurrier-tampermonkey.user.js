@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.44
-// @description  [v10.40] Fix: per-session header totals were the UNION of every open session's zones combined, not this session's own zones — a 2-zone session saw the grand total across all sessions
+// @version      10.39
+// @description  [v10.39] Queued/Dispatched/Active now skip (and stop fetching) orders more than 15 minutes from their deadline — overdue orders always kept, pagination genuinely stops early since Hurrier returns pages most-urgent-first
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.44";
+  const SCRIPT_VERSION = "10.39";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -543,55 +543,6 @@
   // 6) LIVE DELIVERIES FETCHER (Queued / Dispatched / Active - All Pages)
   // ============================================================================
   const lastKnownGoodStatusSnapshots = new Map();
-  // Per-RECORD tracking (Phase 2): each order and each courier gets its own Firebase key
-  // instead of the whole tab/list being one array. Keyed by `${sessionId}:${field}:${recordId}`
-  // (field is "Active"/"Dispatched"/"Queued"/"couriers"), holding a fingerprint of the last
-  // value actually WRITTEN for that one record — so only the records that actually changed
-  // get rewritten, and the dashboard can listen for per-child changes (child_added/changed/
-  // removed) instead of receiving the whole tab every time any one order in it changes.
-  const lastWrittenRecordFingerprints = new Map();
-  // Keyed by `${sessionId}:${field}` — the set of record keys written last cycle, so we can
-  // tell which ones disappeared (order left this tab/zone, courier went offline) and need an
-  // explicit delete (set to null) rather than just never being touched again.
-  const lastWrittenRecordIdsBySessionField = new Map();
-
-  function recordFbKey(rec) {
-    return safeFbKey(String(rec?.id ?? rec?.order?.id ?? rec?.courier_id ?? ""));
-  }
-
-  // Diffs `records` (this session's own slice, already filtered to its zones) against what
-  // was written for this exact session+field last cycle. Returns multi-path PATCH entries
-  // under `basePath/{recordId}`: unchanged records are left out entirely (nothing to patch),
-  // changed/new ones get their fresh value, and ones that disappeared get explicit nulls so
-  // Firebase actually removes them (and the dashboard's child_removed fires for just that one).
-  function buildPerRecordPatch(sessionId, field, basePath, records, keyFn) {
-    const idsKey = `${sessionId}:${field}`;
-    const prevIds = lastWrittenRecordIdsBySessionField.get(idsKey) || new Set();
-    const currentIds = new Set();
-    const patch = {};
-
-    records.forEach((rec) => {
-      const recId = keyFn(rec);
-      if (!recId) return;
-      currentIds.add(recId);
-      const fpKey = `${sessionId}:${field}:${recId}`;
-      const fingerprint = JSON.stringify(rec);
-      if (lastWrittenRecordFingerprints.get(fpKey) !== fingerprint) {
-        patch[`${basePath}/${recId}`] = rec;
-        lastWrittenRecordFingerprints.set(fpKey, fingerprint);
-      }
-    });
-
-    prevIds.forEach((recId) => {
-      if (!currentIds.has(recId)) {
-        patch[`${basePath}/${recId}`] = null;
-        lastWrittenRecordFingerprints.delete(`${sessionId}:${field}:${recId}`);
-      }
-    });
-
-    lastWrittenRecordIdsBySessionField.set(idsKey, currentIds);
-    return patch;
-  }
 
   async function fetchAllPagesForDeliveryStatus(statusSlug, zoneIds) {
     const spQuery = buildStartingPointQueryParams(zoneIds);
@@ -1562,19 +1513,6 @@
       };
       let unionZoneIds = buildUnionZones(targetSessions);
       latestUnionZoneIds = unionZoneIds;
-
-      const prevSessionIds = new Set(latestActiveSessionsSnapshot.map((s) => s.sessionId));
-      const currentSessionIds = new Set(activeSessions.map((s) => s.sessionId));
-      for (const prevId of prevSessionIds) {
-        if (currentSessionIds.has(prevId)) continue;
-        const prefix = `${prevId}:`;
-        for (const key of lastWrittenRecordFingerprints.keys()) {
-          if (key.startsWith(prefix)) lastWrittenRecordFingerprints.delete(key);
-        }
-        for (const key of lastWrittenRecordIdsBySessionField.keys()) {
-          if (key.startsWith(prefix)) lastWrittenRecordIdsBySessionField.delete(key);
-        }
-      }
       latestActiveSessionsSnapshot = activeSessions;
 
       let emergencyTakeover = false;
@@ -1643,14 +1581,6 @@
       let lastWriteError = "";
       let writeOkCount = 0;
 
-      // Couriers are normally matched to a session by their OWN registered starting_point_id,
-      // but a courier can be sent to an order outside that zone — in which case they'd never
-      // show up in this session's courier slice, so the dashboard never gets their phone
-      // cached and has to do a live on-demand lookup every single time an order of theirs is
-      // copied. Collecting every courier_id actually referenced by this session's own visible
-      // orders (across all three statuses) lets the couriers round include them too.
-      const sessionReferencedCourierIds = new Map(targetSessions.map((s) => [s.sessionId, new Set()]));
-
       // The cross-tab "is anyone actually serving the dashboard" signal (used by OTHER
       // feeders — e.g. a second admin's tab, or this same tab on a later cycle — to decide
       // whether to declare an Emergency Takeover) used to only update once, at the very
@@ -1680,57 +1610,21 @@
           targetSessions.map((sess) => {
             const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
             const sessRecords = compact.filter((r) => filterRecordByZones(r, zIds));
-            const referencedSet = sessionReferencedCourierIds.get(sess.sessionId);
-            if (referencedSet) {
-              sessRecords.forEach((r) => {
-                const cid = String(r.courier_id || "").trim();
-                if (cid) referencedSet.add(cid);
-              });
-            }
-            // When we trust our own walk (dataIntegrity "complete"), this session's own
-            // fetched count IS its true total — no need to touch the union-wide number at
-            // all. When we don't (capped/fetch_error), the union total is all we have, so
-            // scale it down by this session's share of what was actually fetched, rather
-            // than reporting every session the full combined total of every open session's
-            // zones (the reported bug: a 2-zone session seeing an 841-order grand total).
-            const sessTotal =
-              res.dataIntegrity === "complete"
-                ? sessRecords.length
-                : Math.max(
-                    sessRecords.length,
-                    Math.round(res.serverTotal * (sessRecords.length / Math.max(1, res.records.length)))
-                  );
-
-            // Heartbeat and meta (tiny, always written) live in their own sub-paths so the
-            // dashboard can track liveness/counts without that touching — and therefore
-            // without Firebase retransmitting — any individual order that hasn't changed.
-            const payload = {
-              [`meta/sessionId`]: sess.sessionId,
-              [`meta/scriptVersion`]: SCRIPT_VERSION,
-              [`heartbeat/updatedAt`]: Date.now(),
-              [`heartbeat/cycleStartedAt`]: mainLoopStartedAt,
-              [`heartbeat/cycleDurationMs`]: lastCompletedCycleDurationMs,
-              [`meta/activeViewers`]: activeViewersSummary,
-              [`meta/counts/${statusKey}`]: sessRecords.length,
-              [`meta/serverTotals/${statusKey}`]: sessTotal,
-              [`meta/fetchedTotals/${statusKey}`]: sessRecords.length,
-              [`meta/declaredTotals/${statusKey}`]: res.declaredTotal ?? 0,
-              [`meta/dataIntegrity/${statusKey}`]: res.dataIntegrity || "complete",
-              [`meta/droppedByDelayCutoff/${statusKey}`]: res.droppedByDelayCutoff || 0
-            };
-
-            Object.assign(
-              payload,
-              buildPerRecordPatch(
-                sess.sessionId,
-                statusKey,
-                `tabRecords/${statusKey}`,
-                sessRecords,
-                recordFbKey
-              )
-            );
-
-            return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, payload)
+            return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
+              sessionId: sess.sessionId,
+              scriptVersion: SCRIPT_VERSION,
+              updatedAt: Date.now(),
+              cycleStartedAt: mainLoopStartedAt,
+              cycleDurationMs: lastCompletedCycleDurationMs,
+              [`tabRecords/${statusKey}`]: sessRecords,
+              [`counts/${statusKey}`]: sessRecords.length,
+              [`serverTotals/${statusKey}`]: res.serverTotal,
+              [`fetchedTotals/${statusKey}`]: res.fetchedCount ?? res.records.length,
+              [`declaredTotals/${statusKey}`]: res.declaredTotal ?? 0,
+              [`dataIntegrity/${statusKey}`]: res.dataIntegrity || "complete",
+              [`droppedByDelayCutoff/${statusKey}`]: res.droppedByDelayCutoff || 0,
+              activeViewers: activeViewersSummary
+            })
               .then(() => true)
               .catch((err) => {
                 lastWriteError = err?.message || "ERR";
@@ -1790,37 +1684,19 @@
         targetSessions.map((sess) => {
           const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
           const zSet = new Set(zIds);
-          const referencedSet = sessionReferencedCourierIds.get(sess.sessionId) || new Set();
-          const sessCouriers = couriersData.couriers.filter(
-            (c) =>
-              zSet.has(Number(c.starting_point_id)) ||
-              referencedSet.has(String(c.id || c.courier_id || ""))
+          const sessCouriers = couriersData.couriers.filter((c) =>
+            zSet.has(Number(c.starting_point_id))
           );
-
-          const payload = {
-            [`meta/sessionId`]: sess.sessionId,
-            [`meta/scriptVersion`]: SCRIPT_VERSION,
-            [`heartbeat/updatedAt`]: Date.now(),
-            [`heartbeat/cycleStartedAt`]: mainLoopStartedAt,
-            [`heartbeat/cycleDurationMs`]: lastCompletedCycleDurationMs,
-            [`meta/activeViewers`]: activeViewersSummary
-          };
-
-          Object.assign(
-            payload,
-            buildPerRecordPatch(sess.sessionId, "couriers", "couriers", sessCouriers, (c) =>
-              safeFbKey(String(c.id || c.courier_id || c.user_id || ""))
-            )
-          );
-
-          const zoneStatsFpKey = `${sess.sessionId}:zoneStats:ALL`;
-          const zoneStatsFingerprint = JSON.stringify(couriersData.zoneStats);
-          if (lastWrittenRecordFingerprints.get(zoneStatsFpKey) !== zoneStatsFingerprint) {
-            payload[`meta/zoneStats`] = couriersData.zoneStats;
-            lastWrittenRecordFingerprints.set(zoneStatsFpKey, zoneStatsFingerprint);
-          }
-
-          return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, payload)
+          return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
+            sessionId: sess.sessionId,
+            scriptVersion: SCRIPT_VERSION,
+            updatedAt: Date.now(),
+            cycleStartedAt: mainLoopStartedAt,
+            cycleDurationMs: lastCompletedCycleDurationMs,
+            couriers: sessCouriers,
+            zoneStats: couriersData.zoneStats,
+            activeViewers: activeViewersSummary
+          })
             .then(() => true)
             .catch((err) => {
               lastWriteError = err?.message || "ERR";
