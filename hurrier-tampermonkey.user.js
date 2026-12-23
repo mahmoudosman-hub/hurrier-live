@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.40
+// @version      10.41
 // @description  [v10.40] Fix: per-session header totals were the UNION of every open session's zones combined, not this session's own zones — a 2-zone session saw the grand total across all sessions
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.40";
+  const SCRIPT_VERSION = "10.41";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -543,6 +543,11 @@
   // 6) LIVE DELIVERIES FETCHER (Queued / Dispatched / Active - All Pages)
   // ============================================================================
   const lastKnownGoodStatusSnapshots = new Map();
+  // Keyed by `${sessionId}:${field}` (field is a tab name like "Active", or "couriers").
+  // Holds a fingerprint (JSON string) of the last value actually WRITTEN for that session,
+  // so an unchanged tab/courier-list isn't rewritten (and therefore isn't retransmitted to
+  // that session's dashboard listener) every single cycle — only the small heartbeat is.
+  const lastWrittenSessionFingerprints = new Map();
 
   async function fetchAllPagesForDeliveryStatus(statusSlug, zoneIds) {
     const spQuery = buildStartingPointQueryParams(zoneIds);
@@ -1622,21 +1627,33 @@
                 : Math.round(
                     res.serverTotal * (sessRecords.length / Math.max(1, res.records.length))
                   );
-            return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
-              sessionId: sess.sessionId,
-              scriptVersion: SCRIPT_VERSION,
-              updatedAt: Date.now(),
-              cycleStartedAt: mainLoopStartedAt,
-              cycleDurationMs: lastCompletedCycleDurationMs,
-              [`tabRecords/${statusKey}`]: sessRecords,
-              [`counts/${statusKey}`]: sessRecords.length,
-              [`serverTotals/${statusKey}`]: sessTotal,
-              [`fetchedTotals/${statusKey}`]: sessRecords.length,
-              [`declaredTotals/${statusKey}`]: res.declaredTotal ?? 0,
-              [`dataIntegrity/${statusKey}`]: res.dataIntegrity || "complete",
-              [`droppedByDelayCutoff/${statusKey}`]: res.droppedByDelayCutoff || 0,
-              activeViewers: activeViewersSummary
-            })
+
+            // Heartbeat (tiny, always written) lives in its own sub-path so the dashboard
+            // can track liveness/cycle time without that touching — and therefore without
+            // Firebase retransmitting — this tab's actual record list.
+            const payload = {
+              [`meta/sessionId`]: sess.sessionId,
+              [`meta/scriptVersion`]: SCRIPT_VERSION,
+              [`heartbeat/updatedAt`]: Date.now(),
+              [`heartbeat/cycleStartedAt`]: mainLoopStartedAt,
+              [`heartbeat/cycleDurationMs`]: lastCompletedCycleDurationMs,
+              [`meta/activeViewers`]: activeViewersSummary
+            };
+
+            const fpKey = `${sess.sessionId}:${statusKey}`;
+            const fingerprint = JSON.stringify(sessRecords);
+            if (lastWrittenSessionFingerprints.get(fpKey) !== fingerprint) {
+              payload[`tabRecords/${statusKey}`] = sessRecords;
+              payload[`meta/counts/${statusKey}`] = sessRecords.length;
+              payload[`meta/serverTotals/${statusKey}`] = sessTotal;
+              payload[`meta/fetchedTotals/${statusKey}`] = sessRecords.length;
+              payload[`meta/declaredTotals/${statusKey}`] = res.declaredTotal ?? 0;
+              payload[`meta/dataIntegrity/${statusKey}`] = res.dataIntegrity || "complete";
+              payload[`meta/droppedByDelayCutoff/${statusKey}`] = res.droppedByDelayCutoff || 0;
+              lastWrittenSessionFingerprints.set(fpKey, fingerprint);
+            }
+
+            return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, payload)
               .then(() => true)
               .catch((err) => {
                 lastWriteError = err?.message || "ERR";
@@ -1699,16 +1716,31 @@
           const sessCouriers = couriersData.couriers.filter((c) =>
             zSet.has(Number(c.starting_point_id))
           );
-          return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
-            sessionId: sess.sessionId,
-            scriptVersion: SCRIPT_VERSION,
-            updatedAt: Date.now(),
-            cycleStartedAt: mainLoopStartedAt,
-            cycleDurationMs: lastCompletedCycleDurationMs,
-            couriers: sessCouriers,
-            zoneStats: couriersData.zoneStats,
-            activeViewers: activeViewersSummary
-          })
+
+          const payload = {
+            [`meta/sessionId`]: sess.sessionId,
+            [`meta/scriptVersion`]: SCRIPT_VERSION,
+            [`heartbeat/updatedAt`]: Date.now(),
+            [`heartbeat/cycleStartedAt`]: mainLoopStartedAt,
+            [`heartbeat/cycleDurationMs`]: lastCompletedCycleDurationMs,
+            [`meta/activeViewers`]: activeViewersSummary
+          };
+
+          const couriersFpKey = `${sess.sessionId}:couriers`;
+          const couriersFingerprint = JSON.stringify(sessCouriers);
+          if (lastWrittenSessionFingerprints.get(couriersFpKey) !== couriersFingerprint) {
+            payload.couriers = sessCouriers;
+            lastWrittenSessionFingerprints.set(couriersFpKey, couriersFingerprint);
+          }
+
+          const zoneStatsFpKey = `${sess.sessionId}:zoneStats`;
+          const zoneStatsFingerprint = JSON.stringify(couriersData.zoneStats);
+          if (lastWrittenSessionFingerprints.get(zoneStatsFpKey) !== zoneStatsFingerprint) {
+            payload[`meta/zoneStats`] = couriersData.zoneStats;
+            lastWrittenSessionFingerprints.set(zoneStatsFpKey, zoneStatsFingerprint);
+          }
+
+          return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, payload)
             .then(() => true)
             .catch((err) => {
               lastWriteError = err?.message || "ERR";
