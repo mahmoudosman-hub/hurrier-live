@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.39
-// @description  [v10.39] Queued/Dispatched/Active now skip (and stop fetching) orders more than 15 minutes from their deadline — overdue orders always kept, pagination genuinely stops early since Hurrier returns pages most-urgent-first
+// @version      10.40
+// @description  [v10.40] Fix: per-session header totals were the UNION of every open session's zones combined, not this session's own zones — a 2-zone session saw the grand total across all sessions
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.39";
+  const SCRIPT_VERSION = "10.40";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1610,6 +1610,18 @@
           targetSessions.map((sess) => {
             const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
             const sessRecords = compact.filter((r) => filterRecordByZones(r, zIds));
+            // When we trust our own walk (dataIntegrity "complete"), this session's own
+            // fetched count IS its true total — no need to touch the union-wide number at
+            // all. When we don't (capped/fetch_error), the union total is all we have, so
+            // scale it down by this session's share of what was actually fetched, rather
+            // than reporting every session the full combined total of every open session's
+            // zones (the reported bug: a 2-zone session seeing an 841-order grand total).
+            const sessTotal =
+              res.dataIntegrity === "complete"
+                ? sessRecords.length
+                : Math.round(
+                    res.serverTotal * (sessRecords.length / Math.max(1, res.records.length))
+                  );
             return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
               sessionId: sess.sessionId,
               scriptVersion: SCRIPT_VERSION,
@@ -1618,8 +1630,8 @@
               cycleDurationMs: lastCompletedCycleDurationMs,
               [`tabRecords/${statusKey}`]: sessRecords,
               [`counts/${statusKey}`]: sessRecords.length,
-              [`serverTotals/${statusKey}`]: res.serverTotal,
-              [`fetchedTotals/${statusKey}`]: res.fetchedCount ?? res.records.length,
+              [`serverTotals/${statusKey}`]: sessTotal,
+              [`fetchedTotals/${statusKey}`]: sessRecords.length,
               [`declaredTotals/${statusKey}`]: res.declaredTotal ?? 0,
               [`dataIntegrity/${statusKey}`]: res.dataIntegrity || "complete",
               [`droppedByDelayCutoff/${statusKey}`]: res.droppedByDelayCutoff || 0,
