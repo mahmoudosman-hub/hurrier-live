@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.41
+// @version      10.42
 // @description  [v10.40] Fix: per-session header totals were the UNION of every open session's zones combined, not this session's own zones — a 2-zone session saw the grand total across all sessions
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.41";
+  const SCRIPT_VERSION = "10.42";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -543,11 +543,55 @@
   // 6) LIVE DELIVERIES FETCHER (Queued / Dispatched / Active - All Pages)
   // ============================================================================
   const lastKnownGoodStatusSnapshots = new Map();
-  // Keyed by `${sessionId}:${field}` (field is a tab name like "Active", or "couriers").
-  // Holds a fingerprint (JSON string) of the last value actually WRITTEN for that session,
-  // so an unchanged tab/courier-list isn't rewritten (and therefore isn't retransmitted to
-  // that session's dashboard listener) every single cycle — only the small heartbeat is.
-  const lastWrittenSessionFingerprints = new Map();
+  // Per-RECORD tracking (Phase 2): each order and each courier gets its own Firebase key
+  // instead of the whole tab/list being one array. Keyed by `${sessionId}:${field}:${recordId}`
+  // (field is "Active"/"Dispatched"/"Queued"/"couriers"), holding a fingerprint of the last
+  // value actually WRITTEN for that one record — so only the records that actually changed
+  // get rewritten, and the dashboard can listen for per-child changes (child_added/changed/
+  // removed) instead of receiving the whole tab every time any one order in it changes.
+  const lastWrittenRecordFingerprints = new Map();
+  // Keyed by `${sessionId}:${field}` — the set of record keys written last cycle, so we can
+  // tell which ones disappeared (order left this tab/zone, courier went offline) and need an
+  // explicit delete (set to null) rather than just never being touched again.
+  const lastWrittenRecordIdsBySessionField = new Map();
+
+  function recordFbKey(rec) {
+    return safeFbKey(String(rec?.id ?? rec?.order?.id ?? rec?.courier_id ?? ""));
+  }
+
+  // Diffs `records` (this session's own slice, already filtered to its zones) against what
+  // was written for this exact session+field last cycle. Returns multi-path PATCH entries
+  // under `basePath/{recordId}`: unchanged records are left out entirely (nothing to patch),
+  // changed/new ones get their fresh value, and ones that disappeared get explicit nulls so
+  // Firebase actually removes them (and the dashboard's child_removed fires for just that one).
+  function buildPerRecordPatch(sessionId, field, basePath, records, keyFn) {
+    const idsKey = `${sessionId}:${field}`;
+    const prevIds = lastWrittenRecordIdsBySessionField.get(idsKey) || new Set();
+    const currentIds = new Set();
+    const patch = {};
+
+    records.forEach((rec) => {
+      const recId = keyFn(rec);
+      if (!recId) return;
+      currentIds.add(recId);
+      const fpKey = `${sessionId}:${field}:${recId}`;
+      const fingerprint = JSON.stringify(rec);
+      if (lastWrittenRecordFingerprints.get(fpKey) !== fingerprint) {
+        patch[`${basePath}/${recId}`] = rec;
+        lastWrittenRecordFingerprints.set(fpKey, fingerprint);
+      }
+    });
+
+    prevIds.forEach((recId) => {
+      if (!currentIds.has(recId)) {
+        patch[`${basePath}/${recId}`] = null;
+        lastWrittenRecordFingerprints.delete(`${sessionId}:${field}:${recId}`);
+      }
+    });
+
+    lastWrittenRecordIdsBySessionField.set(idsKey, currentIds);
+    return patch;
+  }
 
   async function fetchAllPagesForDeliveryStatus(statusSlug, zoneIds) {
     const spQuery = buildStartingPointQueryParams(zoneIds);
@@ -1518,6 +1562,19 @@
       };
       let unionZoneIds = buildUnionZones(targetSessions);
       latestUnionZoneIds = unionZoneIds;
+
+      const prevSessionIds = new Set(latestActiveSessionsSnapshot.map((s) => s.sessionId));
+      const currentSessionIds = new Set(activeSessions.map((s) => s.sessionId));
+      for (const prevId of prevSessionIds) {
+        if (currentSessionIds.has(prevId)) continue;
+        const prefix = `${prevId}:`;
+        for (const key of lastWrittenRecordFingerprints.keys()) {
+          if (key.startsWith(prefix)) lastWrittenRecordFingerprints.delete(key);
+        }
+        for (const key of lastWrittenRecordIdsBySessionField.keys()) {
+          if (key.startsWith(prefix)) lastWrittenRecordIdsBySessionField.delete(key);
+        }
+      }
       latestActiveSessionsSnapshot = activeSessions;
 
       let emergencyTakeover = false;
@@ -1628,30 +1685,34 @@
                     res.serverTotal * (sessRecords.length / Math.max(1, res.records.length))
                   );
 
-            // Heartbeat (tiny, always written) lives in its own sub-path so the dashboard
-            // can track liveness/cycle time without that touching — and therefore without
-            // Firebase retransmitting — this tab's actual record list.
+            // Heartbeat and meta (tiny, always written) live in their own sub-paths so the
+            // dashboard can track liveness/counts without that touching — and therefore
+            // without Firebase retransmitting — any individual order that hasn't changed.
             const payload = {
               [`meta/sessionId`]: sess.sessionId,
               [`meta/scriptVersion`]: SCRIPT_VERSION,
               [`heartbeat/updatedAt`]: Date.now(),
               [`heartbeat/cycleStartedAt`]: mainLoopStartedAt,
               [`heartbeat/cycleDurationMs`]: lastCompletedCycleDurationMs,
-              [`meta/activeViewers`]: activeViewersSummary
+              [`meta/activeViewers`]: activeViewersSummary,
+              [`meta/counts/${statusKey}`]: sessRecords.length,
+              [`meta/serverTotals/${statusKey}`]: sessTotal,
+              [`meta/fetchedTotals/${statusKey}`]: sessRecords.length,
+              [`meta/declaredTotals/${statusKey}`]: res.declaredTotal ?? 0,
+              [`meta/dataIntegrity/${statusKey}`]: res.dataIntegrity || "complete",
+              [`meta/droppedByDelayCutoff/${statusKey}`]: res.droppedByDelayCutoff || 0
             };
 
-            const fpKey = `${sess.sessionId}:${statusKey}`;
-            const fingerprint = JSON.stringify(sessRecords);
-            if (lastWrittenSessionFingerprints.get(fpKey) !== fingerprint) {
-              payload[`tabRecords/${statusKey}`] = sessRecords;
-              payload[`meta/counts/${statusKey}`] = sessRecords.length;
-              payload[`meta/serverTotals/${statusKey}`] = sessTotal;
-              payload[`meta/fetchedTotals/${statusKey}`] = sessRecords.length;
-              payload[`meta/declaredTotals/${statusKey}`] = res.declaredTotal ?? 0;
-              payload[`meta/dataIntegrity/${statusKey}`] = res.dataIntegrity || "complete";
-              payload[`meta/droppedByDelayCutoff/${statusKey}`] = res.droppedByDelayCutoff || 0;
-              lastWrittenSessionFingerprints.set(fpKey, fingerprint);
-            }
+            Object.assign(
+              payload,
+              buildPerRecordPatch(
+                sess.sessionId,
+                statusKey,
+                `tabRecords/${statusKey}`,
+                sessRecords,
+                recordFbKey
+              )
+            );
 
             return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, payload)
               .then(() => true)
@@ -1726,18 +1787,18 @@
             [`meta/activeViewers`]: activeViewersSummary
           };
 
-          const couriersFpKey = `${sess.sessionId}:couriers`;
-          const couriersFingerprint = JSON.stringify(sessCouriers);
-          if (lastWrittenSessionFingerprints.get(couriersFpKey) !== couriersFingerprint) {
-            payload.couriers = sessCouriers;
-            lastWrittenSessionFingerprints.set(couriersFpKey, couriersFingerprint);
-          }
+          Object.assign(
+            payload,
+            buildPerRecordPatch(sess.sessionId, "couriers", "couriers", sessCouriers, (c) =>
+              safeFbKey(String(c.id || c.courier_id || c.user_id || ""))
+            )
+          );
 
-          const zoneStatsFpKey = `${sess.sessionId}:zoneStats`;
+          const zoneStatsFpKey = `${sess.sessionId}:zoneStats:ALL`;
           const zoneStatsFingerprint = JSON.stringify(couriersData.zoneStats);
-          if (lastWrittenSessionFingerprints.get(zoneStatsFpKey) !== zoneStatsFingerprint) {
+          if (lastWrittenRecordFingerprints.get(zoneStatsFpKey) !== zoneStatsFingerprint) {
             payload[`meta/zoneStats`] = couriersData.zoneStats;
-            lastWrittenSessionFingerprints.set(zoneStatsFpKey, zoneStatsFingerprint);
+            lastWrittenRecordFingerprints.set(zoneStatsFpKey, zoneStatsFingerprint);
           }
 
           return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, payload)
