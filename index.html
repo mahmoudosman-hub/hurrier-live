@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.51 -->
+<!-- Hurrier Live Operations Dashboard v10.53 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.51</title>
+  <title>Hurrier Live Operations Dashboard v10.53</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,7 +38,7 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.51...
+      Loading Hurrier Live Operations Dashboard v10.53...
     </div>
   </div>
 
@@ -68,7 +68,7 @@ var _React = React,
   useMemo = _React.useMemo,
   useCallback = _React.useCallback,
   useRef = _React.useRef;
-var APP_VERSION = "10.51";
+var APP_VERSION = "10.53";
 var asyncClipboardAvailable = function asyncClipboardAvailable() {
   return typeof navigator !== "undefined" && !!navigator.clipboard && typeof navigator.clipboard.writeText === "function" && !!window.isSecureContext;
 };
@@ -1968,161 +1968,175 @@ function App() {
     _useState98 = _slicedToArray(_useState97, 2),
     knownCouriersMeta = _useState98[0],
     setKnownCouriersMeta = _useState98[1];
-  var _useState99 = useState([]),
+  // v10.53 DIAGNOSTIC ONLY: the feeder's zone-audit counters, plus the shared rollup for
+  // every session it serves. Nothing on this board is filtered or counted by these.
+  var _useState99 = useState(null),
     _useState100 = _slicedToArray(_useState99, 2),
-    activeViewersList = _useState100[0],
-    setActiveViewersList = _useState100[1];
-  var _useState101 = useState(false),
+    zoneAudit = _useState100[0],
+    setZoneAudit = _useState100[1];
+  var _useState101 = useState(null),
     _useState102 = _slicedToArray(_useState101, 2),
-    isViewersPopoverOpen = _useState102[0],
-    setIsViewersPopoverOpen = _useState102[1];
-  var _useState103 = useState([]),
+    zoneAuditRollup = _useState102[0],
+    setZoneAuditRollup = _useState102[1];
+  var _useState103 = useState(false),
     _useState104 = _slicedToArray(_useState103, 2),
-    dynamicZonesCatalog = _useState104[0],
-    setDynamicZonesCatalog = _useState104[1];
-  var _useState105 = useState("rolling"),
+    isZoneAuditOpen = _useState104[0],
+    setIsZoneAuditOpen = _useState104[1];
+  var _useState105 = useState([]),
     _useState106 = _slicedToArray(_useState105, 2),
-    completedFilterMode = _useState106[0],
-    setCompletedFilterMode = _useState106[1];
-  var _useState107 = useState(2),
+    activeViewersList = _useState106[0],
+    setActiveViewersList = _useState106[1];
+  var _useState107 = useState(false),
     _useState108 = _slicedToArray(_useState107, 2),
-    completedHoursWindow = _useState108[0],
-    setCompletedHoursWindow = _useState108[1];
-  var _useState109 = useState(0),
+    isViewersPopoverOpen = _useState108[0],
+    setIsViewersPopoverOpen = _useState108[1];
+  var _useState109 = useState([]),
     _useState110 = _slicedToArray(_useState109, 2),
-    completedLastSweepAt = _useState110[0],
-    setCompletedLastSweepAt = _useState110[1];
-  var _useState111 = useState(function () {
+    dynamicZonesCatalog = _useState110[0],
+    setDynamicZonesCatalog = _useState110[1];
+  var _useState111 = useState("rolling"),
+    _useState112 = _slicedToArray(_useState111, 2),
+    completedFilterMode = _useState112[0],
+    setCompletedFilterMode = _useState112[1];
+  var _useState113 = useState(2),
+    _useState114 = _slicedToArray(_useState113, 2),
+    completedHoursWindow = _useState114[0],
+    setCompletedHoursWindow = _useState114[1];
+  var _useState115 = useState(0),
+    _useState116 = _slicedToArray(_useState115, 2),
+    completedLastSweepAt = _useState116[0],
+    setCompletedLastSweepAt = _useState116[1];
+  var _useState117 = useState(function () {
       return getCairoTodayDateString();
     }),
-    _useState112 = _slicedToArray(_useState111, 2),
-    customCompletedDate = _useState112[0],
-    setCustomCompletedDate = _useState112[1];
-  var _useState113 = useState(function () {
+    _useState118 = _slicedToArray(_useState117, 2),
+    customCompletedDate = _useState118[0],
+    setCustomCompletedDate = _useState118[1];
+  var _useState119 = useState(function () {
       return getCairoTimeHHMM(-30);
     }),
-    _useState114 = _slicedToArray(_useState113, 2),
-    customFromTime = _useState114[0],
-    setCustomFromTime = _useState114[1];
-  var _useState115 = useState(function () {
+    _useState120 = _slicedToArray(_useState119, 2),
+    customFromTime = _useState120[0],
+    setCustomFromTime = _useState120[1];
+  var _useState121 = useState(function () {
       return getCairoTimeHHMM(0);
     }),
-    _useState116 = _slicedToArray(_useState115, 2),
-    customToTime = _useState116[0],
-    setCustomToTime = _useState116[1];
-  var _useState117 = useState([]),
-    _useState118 = _slicedToArray(_useState117, 2),
-    customRangeOrders = _useState118[0],
-    setCustomRangeOrders = _useState118[1];
-  var _useState119 = useState(false),
-    _useState120 = _slicedToArray(_useState119, 2),
-    isCustomRangeLoading = _useState120[0],
-    setIsCustomRangeLoading = _useState120[1];
-  var _useState121 = useState(null),
     _useState122 = _slicedToArray(_useState121, 2),
-    customRangeMeta = _useState122[0],
-    setCustomRangeMeta = _useState122[1];
-  var _useState123 = useState({
+    customToTime = _useState122[0],
+    setCustomToTime = _useState122[1];
+  var _useState123 = useState([]),
+    _useState124 = _slicedToArray(_useState123, 2),
+    customRangeOrders = _useState124[0],
+    setCustomRangeOrders = _useState124[1];
+  var _useState125 = useState(false),
+    _useState126 = _slicedToArray(_useState125, 2),
+    isCustomRangeLoading = _useState126[0],
+    setIsCustomRangeLoading = _useState126[1];
+  var _useState127 = useState(null),
+    _useState128 = _slicedToArray(_useState127, 2),
+    customRangeMeta = _useState128[0],
+    setCustomRangeMeta = _useState128[1];
+  var _useState129 = useState({
       query: "",
       loading: false,
       status: "",
       orderItem: null
     }),
-    _useState124 = _slicedToArray(_useState123, 2),
-    directCompletedLookup = _useState124[0],
-    setDirectCompletedLookup = _useState124[1];
-  var _useState125 = useState(false),
-    _useState126 = _slicedToArray(_useState125, 2),
-    completedSortAsc = _useState126[0],
-    setCompletedSortAsc = _useState126[1];
-  var _useState127 = useState("All Cities"),
-    _useState128 = _slicedToArray(_useState127, 2),
-    completedCityFilter = _useState128[0],
-    setCompletedCityFilter = _useState128[1];
-  var _useState129 = useState("SELECTED_ZONES"),
     _useState130 = _slicedToArray(_useState129, 2),
-    completedZoneFilter = _useState130[0],
-    setCompletedZoneFilter = _useState130[1];
-  var _useState131 = useState(""),
+    directCompletedLookup = _useState130[0],
+    setDirectCompletedLookup = _useState130[1];
+  var _useState131 = useState(false),
     _useState132 = _slicedToArray(_useState131, 2),
-    completedSearchQuery = _useState132[0],
-    setCompletedSearchQuery = _useState132[1];
-  var completedSearchAnchorRef = useRef(0);
-  var _useState133 = useState(1),
+    completedSortAsc = _useState132[0],
+    setCompletedSortAsc = _useState132[1];
+  var _useState133 = useState("All Cities"),
     _useState134 = _slicedToArray(_useState133, 2),
-    completedPage = _useState134[0],
-    setCompletedPage = _useState134[1];
-  var _useState135 = useState(""),
+    completedCityFilter = _useState134[0],
+    setCompletedCityFilter = _useState134[1];
+  var _useState135 = useState("SELECTED_ZONES"),
     _useState136 = _slicedToArray(_useState135, 2),
-    completedJumpPage = _useState136[0],
-    setCompletedJumpPage = _useState136[1];
-  var _useState137 = useState(false),
+    completedZoneFilter = _useState136[0],
+    setCompletedZoneFilter = _useState136[1];
+  var _useState137 = useState(""),
     _useState138 = _slicedToArray(_useState137, 2),
-    isCompletedLoading = _useState138[0],
-    setIsCompletedLoading = _useState138[1];
-  var _useState139 = useState(null),
+    completedSearchQuery = _useState138[0],
+    setCompletedSearchQuery = _useState138[1];
+  var completedSearchAnchorRef = useRef(0);
+  var _useState139 = useState(1),
     _useState140 = _slicedToArray(_useState139, 2),
-    selectedOrder = _useState140[0],
-    setSelectedOrder = _useState140[1];
-  var _useState141 = useState("Deliveries"),
+    completedPage = _useState140[0],
+    setCompletedPage = _useState140[1];
+  var _useState141 = useState(""),
     _useState142 = _slicedToArray(_useState141, 2),
-    detailModalTab = _useState142[0],
-    setDetailModalTab = _useState142[1];
+    completedJumpPage = _useState142[0],
+    setCompletedJumpPage = _useState142[1];
   var _useState143 = useState(false),
     _useState144 = _slicedToArray(_useState143, 2),
-    isMoreDetailsOpen = _useState144[0],
-    setIsMoreDetailsOpen = _useState144[1];
-  var _useState145 = useState({}),
+    isCompletedLoading = _useState144[0],
+    setIsCompletedLoading = _useState144[1];
+  var _useState145 = useState(null),
     _useState146 = _slicedToArray(_useState145, 2),
-    orderDetailsCache = _useState146[0],
-    setOrderDetailsCache = _useState146[1];
-  var _useState147 = useState(null),
+    selectedOrder = _useState146[0],
+    setSelectedOrder = _useState146[1];
+  var _useState147 = useState("Deliveries"),
     _useState148 = _slicedToArray(_useState147, 2),
-    selectedCourier = _useState148[0],
-    setSelectedCourier = _useState148[1];
-  var _useState149 = useState({}),
+    detailModalTab = _useState148[0],
+    setDetailModalTab = _useState148[1];
+  var _useState149 = useState(false),
     _useState150 = _slicedToArray(_useState149, 2),
-    courierDetailsCache = _useState150[0],
-    setCourierDetailsCache = _useState150[1];
-  var _useState151 = useState(false),
+    isMoreDetailsOpen = _useState150[0],
+    setIsMoreDetailsOpen = _useState150[1];
+  var _useState151 = useState({}),
     _useState152 = _slicedToArray(_useState151, 2),
-    isCourierModalRefreshing = _useState152[0],
-    setIsCourierModalRefreshing = _useState152[1];
-  var _useState153 = useState(function () {
+    orderDetailsCache = _useState152[0],
+    setOrderDetailsCache = _useState152[1];
+  var _useState153 = useState(null),
+    _useState154 = _slicedToArray(_useState153, 2),
+    selectedCourier = _useState154[0],
+    setSelectedCourier = _useState154[1];
+  var _useState155 = useState({}),
+    _useState156 = _slicedToArray(_useState155, 2),
+    courierDetailsCache = _useState156[0],
+    setCourierDetailsCache = _useState156[1];
+  var _useState157 = useState(false),
+    _useState158 = _slicedToArray(_useState157, 2),
+    isCourierModalRefreshing = _useState158[0],
+    setIsCourierModalRefreshing = _useState158[1];
+  var _useState159 = useState(function () {
       return new Set();
     }),
-    _useState154 = _slicedToArray(_useState153, 2),
-    selectedOrderUids = _useState154[0],
-    setSelectedOrderUids = _useState154[1];
-  var _useState155 = useState(""),
-    _useState156 = _slicedToArray(_useState155, 2),
-    copyingFollowupState = _useState156[0],
-    setCopyingFollowupState = _useState156[1];
-  var _useState157 = useState(""),
-    _useState158 = _slicedToArray(_useState157, 2),
-    copiedText = _useState158[0],
-    setCopiedText = _useState158[1];
-  // Set when a copy is refused by the browser, so the text can still be copied by hand.
-  var _useState159 = useState(null),
     _useState160 = _slicedToArray(_useState159, 2),
-    copyFailure = _useState160[0],
-    setCopyFailure = _useState160[1];
+    selectedOrderUids = _useState160[0],
+    setSelectedOrderUids = _useState160[1];
+  var _useState161 = useState(""),
+    _useState162 = _slicedToArray(_useState161, 2),
+    copyingFollowupState = _useState162[0],
+    setCopyingFollowupState = _useState162[1];
+  var _useState163 = useState(""),
+    _useState164 = _slicedToArray(_useState163, 2),
+    copiedText = _useState164[0],
+    setCopiedText = _useState164[1];
+  // Set when a copy is refused by the browser, so the text can still be copied by hand.
+  var _useState165 = useState(null),
+    _useState166 = _slicedToArray(_useState165, 2),
+    copyFailure = _useState166[0],
+    setCopyFailure = _useState166[1];
   var copyFailureRef = useRef(null);
   // Couriers whose phone number has already been requested, so ticking several orders
   // does not fire the same lookup over and over.
   var phonePrefetchRef = useRef(new Set());
-  var _useState161 = useState(null),
-    _useState162 = _slicedToArray(_useState161, 2),
-    riderSearchReq = _useState162[0],
-    setRiderSearchReq = _useState162[1];
-  var _useState163 = useState([]),
-    _useState164 = _slicedToArray(_useState163, 2),
-    riderSearchResults = _useState164[0],
-    setRiderSearchResults = _useState164[1];
-  var _useState165 = useState(false),
-    _useState166 = _slicedToArray(_useState165, 2),
-    isRiderSearching = _useState166[0],
-    setIsRiderSearching = _useState166[1];
+  var _useState167 = useState(null),
+    _useState168 = _slicedToArray(_useState167, 2),
+    riderSearchReq = _useState168[0],
+    setRiderSearchReq = _useState168[1];
+  var _useState169 = useState([]),
+    _useState170 = _slicedToArray(_useState169, 2),
+    riderSearchResults = _useState170[0],
+    setRiderSearchResults = _useState170[1];
+  var _useState171 = useState(false),
+    _useState172 = _slicedToArray(_useState171, 2),
+    isRiderSearching = _useState172[0],
+    setIsRiderSearching = _useState172[1];
   var sessionIdRef = useRef(function () {
     try {
       var sid = window.sessionStorage.getItem("hurrier_session_id");
@@ -2901,6 +2915,7 @@ function App() {
       return;
     }
     setConnectionStatus("live");
+    setZoneAudit(bundle.zoneAudit && _typeof(bundle.zoneAudit) === "object" ? bundle.zoneAudit : null);
     if (bundle.scriptVersion) {
       setFeederScriptVersion(String(bundle.scriptVersion));
     }
@@ -3479,6 +3494,38 @@ function App() {
   // phone_number on every courier record, and bundle.couriers feeds both that tab and
   // knownCouriersMeta). No network, so the copy never has to wait for it. Empty string
   // when this row's rider is not in that list.
+  // v10.53 diagnostic: the rollup is one small node the relay leader publishes. Read on
+  // demand when the panel is opened, never polled, so the board's traffic is unchanged.
+  var loadZoneAuditRollup = useCallback(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee15() {
+    var res, data, _t11;
+    return _regenerator().w(function (_context17) {
+      while (1) switch (_context17.p = _context17.n) {
+        case 0:
+          _context17.p = 0;
+          _context17.n = 1;
+          return dbFetch("/config/zone_audit_rollup");
+        case 1:
+          res = _context17.v;
+          if (!res.ok) {
+            _context17.n = 3;
+            break;
+          }
+          _context17.n = 2;
+          return res.json();
+        case 2:
+          data = _context17.v;
+          setZoneAuditRollup(data && _typeof(data) === "object" ? data : null);
+        case 3:
+          _context17.n = 5;
+          break;
+        case 4:
+          _context17.p = 4;
+          _t11 = _context17.v;
+        case 5:
+          return _context17.a(2);
+      }
+    }, _callee15, null, [[0, 4]]);
+  })), [dbFetch]);
   var phoneFromKnownCouriers = useCallback(function (item) {
     var _knownCouriersMeta$it;
     if (!item) return "";
@@ -3556,55 +3603,55 @@ function App() {
     return ltrLines(["\uD83D\uDCE6 ".concat(item.id), "\uD83C\uDFEA ".concat(item.vendor, " (VO #").concat(item.vo, ")"), "\uD83C\uDFCD\uFE0F ".concat(item.courier), "\uD83D\uDCF1 ".concat(phoneStr || "غير مسجل"), "\u23F0 Delay: ".concat(item.deadline), "\uD83D\uDCCD ".concat(item.status)]);
   }, []);
   var handleCopySingleFollowup = useCallback(/*#__PURE__*/function () {
-    var _ref39 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee15(e, item) {
+    var _ref40 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16(e, item) {
       var phone, _fetched$normalized, fetched, cObj;
-      return _regenerator().w(function (_context17) {
-        while (1) switch (_context17.n) {
+      return _regenerator().w(function (_context18) {
+        while (1) switch (_context18.n) {
           case 0:
             if (e) e.stopPropagation();
             if (hasValidAssignedRider(item)) {
-              _context17.n = 1;
+              _context18.n = 1;
               break;
             }
-            return _context17.a(2);
+            return _context18.a(2);
           case 1:
             setCopyingFollowupState("single:".concat(item.uid));
             phone = phoneFromKnownCouriers(item);
             if (!(!phone && item.courierId)) {
-              _context17.n = 3;
+              _context18.n = 3;
               break;
             }
-            _context17.n = 2;
+            _context18.n = 2;
             return withinLookupBudget(fetchCourierDetailsOnDemand(item.courierId, item.courier, false));
           case 2:
-            fetched = _context17.v;
+            fetched = _context18.v;
             cObj = unwrapCourierRecord(fetched);
             phone = normalizeText((fetched === null || fetched === void 0 || (_fetched$normalized = fetched.normalized) === null || _fetched$normalized === void 0 ? void 0 : _fetched$normalized.phone) || cObj.phone_number || cObj.mobile || cObj.phone || "");
           case 3:
-            _context17.n = 4;
+            _context18.n = 4;
             return copyToClipboard("followup:".concat(item.uid), formatFollowupBlock(item, phone));
           case 4:
             setCopyingFollowupState("");
           case 5:
-            return _context17.a(2);
+            return _context18.a(2);
         }
-      }, _callee15);
+      }, _callee16);
     }));
     return function (_x10, _x11) {
-      return _ref39.apply(this, arguments);
+      return _ref40.apply(this, arguments);
     };
   }(), [hasValidAssignedRider, phoneFromKnownCouriers, knownCouriersMeta, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]);
   var handleCopyBulkFollowup = useCallback(/*#__PURE__*/function () {
-    var _ref40 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17(mode, itemsList) {
+    var _ref41 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee18(mode, itemsList) {
       var phoneByUid, blocks, copied;
-      return _regenerator().w(function (_context19) {
-        while (1) switch (_context19.n) {
+      return _regenerator().w(function (_context20) {
+        while (1) switch (_context20.n) {
           case 0:
             if (!(!Array.isArray(itemsList) || itemsList.length === 0)) {
-              _context19.n = 1;
+              _context20.n = 1;
               break;
             }
-            return _context19.a(2);
+            return _context20.a(2);
           case 1:
             setCopyingFollowupState("loading:".concat(mode));
             // All the needed phone-number lookups are kicked off together instead of one
@@ -3616,54 +3663,54 @@ function App() {
             // that the tap's gesture is gone and the copy silently fails, so a phone that is
             // not back in time just prints as "غير مسجل", as it already does when unknown.
             phoneByUid = {};
-            _context19.n = 2;
+            _context20.n = 2;
             return withinLookupBudget(Promise.all(itemsList.map(/*#__PURE__*/function () {
-              var _ref41 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16(item) {
+              var _ref42 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17(item) {
                 var phone, _fetched$normalized2, fetched, cObj;
-                return _regenerator().w(function (_context18) {
-                  while (1) switch (_context18.n) {
+                return _regenerator().w(function (_context19) {
+                  while (1) switch (_context19.n) {
                     case 0:
                       phone = phoneFromKnownCouriers(item);
                       if (!(!phone && item.courierId)) {
-                        _context18.n = 2;
+                        _context19.n = 2;
                         break;
                       }
-                      _context18.n = 1;
+                      _context19.n = 1;
                       return fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
                     case 1:
-                      fetched = _context18.v;
+                      fetched = _context19.v;
                       cObj = unwrapCourierRecord(fetched);
                       phone = normalizeText((fetched === null || fetched === void 0 || (_fetched$normalized2 = fetched.normalized) === null || _fetched$normalized2 === void 0 ? void 0 : _fetched$normalized2.phone) || cObj.phone_number || cObj.mobile || cObj.phone || "");
                     case 2:
                       if (phone) phoneByUid[item.uid] = phone;
                     case 3:
-                      return _context18.a(2);
+                      return _context19.a(2);
                   }
-                }, _callee16);
+                }, _callee17);
               }));
               return function (_x14) {
-                return _ref41.apply(this, arguments);
+                return _ref42.apply(this, arguments);
               };
             }())));
           case 2:
             blocks = itemsList.map(function (item) {
               return formatFollowupBlock(item, phoneByUid[item.uid] || phoneFromKnownCouriers(item));
             });
-            _context19.n = 3;
+            _context20.n = 3;
             return copyToClipboard("bulk:".concat(mode), blocks.join("\n\n--------------------\n\n"));
           case 3:
-            copied = _context19.v;
+            copied = _context20.v;
             setCopyingFollowupState(copied ? "done:".concat(mode, ":").concat(itemsList.length) : "");
             if (copied) setTimeout(function () {
               return setCopyingFollowupState("");
             }, 2500);
           case 4:
-            return _context19.a(2);
+            return _context20.a(2);
         }
-      }, _callee17);
+      }, _callee18);
     }));
     return function (_x12, _x13) {
-      return _ref40.apply(this, arguments);
+      return _ref41.apply(this, arguments);
     };
   }(), [knownCouriersMeta, phoneFromKnownCouriers, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]);
 
@@ -3672,14 +3719,14 @@ function App() {
   // to that tab would only show an empty screen stuck "loading" forever. Left as a no-op
   // (rather than deleting every button that calls it) to avoid touching unrelated JSX.
   var handleJumpToCompletedOrderSearch = useCallback(function () {}, []);
-  var handleForceRefreshCompletedArchive = useCallback(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee18() {
-    var _t11;
-    return _regenerator().w(function (_context20) {
-      while (1) switch (_context20.p = _context20.n) {
+  var handleForceRefreshCompletedArchive = useCallback(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19() {
+    var _t12;
+    return _regenerator().w(function (_context21) {
+      while (1) switch (_context21.p = _context21.n) {
         case 0:
           setIsCompletedLoading(true);
-          _context20.p = 1;
-          _context20.n = 2;
+          _context21.p = 1;
+          _context21.n = 2;
           return dbFetch("/config/completed_force_sync_req", {
             method: "PUT",
             headers: {
@@ -3690,15 +3737,15 @@ function App() {
             })
           });
         case 2:
-          _context20.n = 4;
+          _context21.n = 4;
           break;
         case 3:
-          _context20.p = 3;
-          _t11 = _context20.v;
+          _context21.p = 3;
+          _t12 = _context21.v;
         case 4:
-          return _context20.a(2);
+          return _context21.a(2);
       }
-    }, _callee18, null, [[1, 3]]);
+    }, _callee19, null, [[1, 3]]);
   })), [dbFetch]);
   var handleResetCompletedFilter = useCallback(function () {
     setCompletedFilterMode("rolling");
@@ -3711,33 +3758,33 @@ function App() {
     setCompletedPage(1);
   }, []);
   var handleFetchCustomCompletedRange = useCallback(/*#__PURE__*/function () {
-    var _ref43 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19(e) {
-      var fromMs, toMs, reqId, attempt, res, data, mapped, _t12;
-      return _regenerator().w(function (_context21) {
-        while (1) switch (_context21.p = _context21.n) {
+    var _ref44 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee20(e) {
+      var fromMs, toMs, reqId, attempt, res, data, mapped, _t13;
+      return _regenerator().w(function (_context22) {
+        while (1) switch (_context22.p = _context22.n) {
           case 0:
             if (e) e.preventDefault();
             fromMs = parseCairoDateTimeToMs(customCompletedDate, customFromTime);
             toMs = parseCairoDateTimeToMs(customCompletedDate, customToTime) + 59999;
             if (!(!fromMs || !toMs || toMs < fromMs)) {
-              _context21.n = 1;
+              _context22.n = 1;
               break;
             }
             setCustomRangeMeta({
               label: "",
               error: "يرجى التأكد أن وقت (إلى) يأتي بعد وقت (من)."
             });
-            return _context21.a(2);
+            return _context22.a(2);
           case 1:
             if (!(toMs - fromMs > 2.5 * 3600 * 1000)) {
-              _context21.n = 2;
+              _context22.n = 2;
               break;
             }
             setCustomRangeMeta({
               label: "",
               error: "أقصى مدة للفترة المخصصة هي ساعتان ونصف لتخفيف الضغط على السيرفر."
             });
-            return _context21.a(2);
+            return _context22.a(2);
           case 2:
             reqId = "cr_".concat(Date.now());
             setIsCustomRangeLoading(true);
@@ -3746,8 +3793,8 @@ function App() {
               error: ""
             });
             setCompletedPage(1);
-            _context21.p = 3;
-            _context21.n = 4;
+            _context22.p = 3;
+            _context22.n = 4;
             return dbFetch("/config/completed_range_reqs/".concat(encodeURIComponent(sessionId)), {
               method: "PUT",
               headers: {
@@ -3767,56 +3814,56 @@ function App() {
             attempt = 0;
           case 5:
             if (!(attempt < 26)) {
-              _context21.n = 10;
+              _context22.n = 10;
               break;
             }
-            _context21.n = 6;
+            _context22.n = 6;
             return new Promise(function (r) {
               return setTimeout(r, 550);
             });
           case 6:
-            _context21.n = 7;
+            _context22.n = 7;
             return dbFetch("/session_bundles/comp_range_".concat(encodeURIComponent(sessionId)));
           case 7:
-            res = _context21.v;
+            res = _context22.v;
             if (!res.ok) {
-              _context21.n = 9;
+              _context22.n = 9;
               break;
             }
-            _context21.n = 8;
+            _context22.n = 8;
             return res.json();
           case 8:
-            data = _context21.v;
+            data = _context22.v;
             if (!(data && data.reqId === reqId)) {
-              _context21.n = 9;
+              _context22.n = 9;
               break;
             }
             mapped = (Array.isArray(data.records) ? data.records : []).map(mapHurrierCompletedRecord).filter(function (item) {
               return !item.orderStatus.includes("cancel");
             });
             setCustomRangeOrders(mapped);
-            return _context21.a(3, 10);
+            return _context22.a(3, 10);
           case 9:
             attempt++;
-            _context21.n = 5;
+            _context22.n = 5;
             break;
           case 10:
-            _context21.n = 12;
+            _context22.n = 12;
             break;
           case 11:
-            _context21.p = 11;
-            _t12 = _context21.v;
+            _context22.p = 11;
+            _t13 = _context22.v;
           case 12:
-            _context21.p = 12;
+            _context22.p = 12;
             setIsCustomRangeLoading(false);
-            return _context21.f(12);
+            return _context22.f(12);
           case 13:
-            return _context21.a(2);
+            return _context22.a(2);
         }
-      }, _callee19, null, [[3, 11, 12, 13]]);
+      }, _callee20, null, [[3, 11, 12, 13]]);
     }));
     return function (_x15) {
-      return _ref43.apply(this, arguments);
+      return _ref44.apply(this, arguments);
     };
   }(), [customCompletedDate, customFromTime, customToTime, sessionId, selectedZoneIds, dbFetch]);
   var matchesZoneFilter = useCallback(function (item) {
@@ -3862,6 +3909,29 @@ function App() {
     if (item.id && item.id !== "-" && zoneMatchedParentOrderKeys.has("code:".concat(item.id))) return true;
     return false;
   }, [matchesZoneFilter, zoneMatchedParentOrderKeys]);
+
+  // v10.52: one place for each filter test, so the number printed on a chip and the list
+  // you get by clicking that chip cannot drift apart. The predicates are exactly the ones
+  // the list already used; they have only been lifted out of it.
+  var matchesCategoryFilter = useCallback(function (d, categoryId) {
+    if (categoryId === "Delayed") return d.deadline.includes("-") || d.deadline === "Late";
+    if (categoryId === "Cash") return d.instructions.includes("Cash");
+    if (categoryId === "Card") return d.instructions.includes("Card");
+    if (categoryId === "Darkstores") return isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
+    if (categoryId === "Restaurants") {
+      var isDs = isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
+      return !isDs && (d.instructions.includes("Restaurants") || d.instructions.includes("Supermarket"));
+    }
+    if (categoryId === "Split") return Boolean(d.isSplit);
+    return true;
+  }, []);
+  var matchesStatusFilter = useCallback(function (d, statusLabel) {
+    if (statusLabel === "All") return true;
+    return normalizeText(d.status).toLowerCase() === normalizeText(statusLabel).toLowerCase();
+  }, []);
+  var matchesMartBranchFilter = useCallback(function (d) {
+    return !(activeQuickFilter === "Darkstores" && selectedMartBranch !== "ALL") || normalizeText(extractMartBranchLabel(d.vendor)) === normalizeText(selectedMartBranch);
+  }, [activeQuickFilter, selectedMartBranch]);
   var baseTabDeliveries = useMemo(function () {
     return deliveries.filter(function (d) {
       if (d.tabName !== activeTab) return false;
@@ -3869,9 +3939,15 @@ function App() {
       return matchesZoneFilterWithSiblings(d);
     });
   }, [deliveries, activeTab, selectedCity, matchesZoneFilterWithSiblings]);
+
+  // v10.52: the status chips count what clicking them would list, which is the active
+  // category (and mart branch) applied first. With no category selected this is the whole
+  // tab, exactly as before.
   var tabStatusSummary = useMemo(function () {
     var counts = {};
-    baseTabDeliveries.forEach(function (d) {
+    baseTabDeliveries.filter(function (d) {
+      return matchesCategoryFilter(d, activeQuickFilter) && matchesMartBranchFilter(d);
+    }).forEach(function (d) {
       var st = normalizeText(d.status || "Active");
       counts[st] = (counts[st] || 0) + 1;
     });
@@ -3885,7 +3961,7 @@ function App() {
       counts: counts,
       orderedStatuses: orderedStatuses
     };
-  }, [baseTabDeliveries, activeStatusFilter]);
+  }, [baseTabDeliveries, activeStatusFilter, activeQuickFilter, matchesCategoryFilter, matchesMartBranchFilter]);
   var martBranchesSummary = useMemo(function () {
     var martOrders = baseTabDeliveries.filter(function (d) {
       return isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
@@ -3914,25 +3990,9 @@ function App() {
     var q = searchQuery.trim().toLowerCase();
     var qPhone = normalizePhoneDigits(searchQuery);
     var list = baseTabDeliveries.filter(function (d) {
-      if (activeQuickFilter === "Delayed" && !(d.deadline.includes("-") || d.deadline === "Late")) return false;
-      if (activeQuickFilter === "Cash" && !d.instructions.includes("Cash")) return false;
-      if (activeQuickFilter === "Card" && !d.instructions.includes("Card")) return false;
-      if (activeQuickFilter === "Darkstores" && !(isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores"))) {
-        return false;
-      }
-      if (activeQuickFilter === "Darkstores" && selectedMartBranch !== "ALL" && normalizeText(extractMartBranchLabel(d.vendor)) !== normalizeText(selectedMartBranch)) {
-        return false;
-      }
-      if (activeQuickFilter === "Restaurants") {
-        var isDs = isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
-        if (isDs || !(d.instructions.includes("Restaurants") || d.instructions.includes("Supermarket"))) {
-          return false;
-        }
-      }
-      if (activeQuickFilter === "Split" && !d.isSplit) return false;
-      if (activeStatusFilter !== "All" && normalizeText(d.status).toLowerCase() !== normalizeText(activeStatusFilter).toLowerCase()) {
-        return false;
-      }
+      if (!matchesCategoryFilter(d, activeQuickFilter)) return false;
+      if (!matchesMartBranchFilter(d)) return false;
+      if (!matchesStatusFilter(d, activeStatusFilter)) return false;
       if (!q) return true;
       var cMeta = d.courierId ? knownCouriersMeta[d.courierId] : null;
       var cUserId = String((cMeta === null || cMeta === void 0 ? void 0 : cMeta.userId) || "");
@@ -3952,7 +4012,7 @@ function App() {
       });
     }
     return list;
-  }, [baseTabDeliveries, activeQuickFilter, activeStatusFilter, selectedMartBranch, searchQuery, knownCouriersMeta, orderSortMode]);
+  }, [baseTabDeliveries, activeQuickFilter, activeStatusFilter, selectedMartBranch, searchQuery, knownCouriersMeta, matchesCategoryFilter, matchesStatusFilter, matchesMartBranchFilter, orderSortMode]);
   var effectiveTabCounts = useMemo(function () {
     var counts = {
       Queued: 0,
@@ -4069,10 +4129,10 @@ function App() {
       return;
     }
     var cancelled = false;
-    var timer = setTimeout(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee20() {
-      var reqAt, attempt, res, data, mappedItem, _t13;
-      return _regenerator().w(function (_context22) {
-        while (1) switch (_context22.p = _context22.n) {
+    var timer = setTimeout(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee21() {
+      var reqAt, attempt, res, data, mappedItem, _t14;
+      return _regenerator().w(function (_context23) {
+        while (1) switch (_context23.p = _context23.n) {
           case 0:
             setDirectCompletedLookup({
               query: cleanCode,
@@ -4080,9 +4140,9 @@ function App() {
               status: "",
               orderItem: null
             });
-            _context22.p = 1;
+            _context23.p = 1;
             reqAt = Date.now();
-            _context22.n = 2;
+            _context23.n = 2;
             return dbFetch("/config/completed_id_reqs/".concat(encodeURIComponent(safeLookupKey)), {
               method: "PUT",
               headers: {
@@ -4097,40 +4157,40 @@ function App() {
             attempt = 0;
           case 3:
             if (!(attempt < 15)) {
-              _context22.n = 10;
+              _context23.n = 10;
               break;
             }
             if (!cancelled) {
-              _context22.n = 4;
+              _context23.n = 4;
               break;
             }
-            return _context22.a(2);
+            return _context23.a(2);
           case 4:
-            _context22.n = 5;
+            _context23.n = 5;
             return new Promise(function (r) {
               return setTimeout(r, 500);
             });
           case 5:
             if (!cancelled) {
-              _context22.n = 6;
+              _context23.n = 6;
               break;
             }
-            return _context22.a(2);
+            return _context23.a(2);
           case 6:
-            _context22.n = 7;
+            _context23.n = 7;
             return dbFetch("/session_bundles/comp_id_".concat(encodeURIComponent(safeLookupKey)));
           case 7:
-            res = _context22.v;
+            res = _context23.v;
             if (!res.ok) {
-              _context22.n = 9;
+              _context23.n = 9;
               break;
             }
-            _context22.n = 8;
+            _context23.n = 8;
             return res.json();
           case 8:
-            data = _context22.v;
+            data = _context23.v;
             if (!(data && data.code === cleanCode && Number(data.updatedAt || 0) >= reqAt - 3000)) {
-              _context22.n = 9;
+              _context23.n = 9;
               break;
             }
             if (!data.found) {
@@ -4149,10 +4209,10 @@ function App() {
                 orderItem: mappedItem
               });
             }
-            return _context22.a(2);
+            return _context23.a(2);
           case 9:
             attempt++;
-            _context22.n = 3;
+            _context23.n = 3;
             break;
           case 10:
             if (!cancelled) {
@@ -4162,11 +4222,11 @@ function App() {
                 });
               });
             }
-            _context22.n = 12;
+            _context23.n = 12;
             break;
           case 11:
-            _context22.p = 11;
-            _t13 = _context22.v;
+            _context23.p = 11;
+            _t14 = _context23.v;
             if (!cancelled) {
               setDirectCompletedLookup(function (prev) {
                 return _objectSpread(_objectSpread({}, prev), {}, {
@@ -4175,9 +4235,9 @@ function App() {
               });
             }
           case 12:
-            return _context22.a(2);
+            return _context23.a(2);
         }
-      }, _callee20, null, [[1, 11]]);
+      }, _callee21, null, [[1, 11]]);
     })), 350);
     return function () {
       cancelled = true;
@@ -4257,9 +4317,9 @@ function App() {
     });
   }, [searchQuery, activeCouriersList]);
   var getZoneDelayInfo = useCallback(function (zoneId, zsObj) {
-    var _ref45, _zsObj$delay, _zsObj$zone_delay;
+    var _ref46, _zsObj$delay, _zsObj$zone_delay;
     var st = (zsObj === null || zsObj === void 0 ? void 0 : zsObj.stat) || {};
-    var spStatDelay = Math.round(Number((_ref45 = (_zsObj$delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.delay) !== null && _zsObj$delay !== void 0 ? _zsObj$delay : st.delay) !== null && _ref45 !== void 0 ? _ref45 : 0) * 10) / 10;
+    var spStatDelay = Math.round(Number((_ref46 = (_zsObj$delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.delay) !== null && _zsObj$delay !== void 0 ? _zsObj$delay : st.delay) !== null && _ref46 !== void 0 ? _ref46 : 0) * 10) / 10;
     var parentZoneDelay = Math.round(Number((_zsObj$zone_delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.zone_delay) !== null && _zsObj$zone_delay !== void 0 ? _zsObj$zone_delay : 0) * 10) / 10;
     var effectiveDelay = spStatDelay > 0 ? spStatDelay : parentZoneDelay;
     return {
@@ -5245,27 +5305,25 @@ function App() {
   }, [currentPage, totalPages]);
   var activeHeaderCount = effectiveTabCounts[activeTab];
   var renderDeliveriesTable = function renderDeliveriesTable() {
-    var _effectiveTabCounts$a, _fetchedTabTotals$act, _fetchedTabTotals$act2, _quickFilters$find;
-    var lateCount = baseTabDeliveries.filter(function (d) {
-      return d.deadline.includes("-") || d.deadline === "Late";
-    }).length;
-    var cashCount = baseTabDeliveries.filter(function (d) {
-      return d.instructions.includes("Cash");
-    }).length;
-    var cardCount = baseTabDeliveries.filter(function (d) {
-      return d.instructions.includes("Card");
-    }).length;
-    var darkstoreCount = baseTabDeliveries.filter(function (d) {
-      return isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
-    }).length;
-    var restaurantCount = baseTabDeliveries.filter(function (d) {
-      var isDs = isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
-      return !isDs && (d.instructions.includes("Restaurants") || d.instructions.includes("Supermarket"));
-    }).length;
-    var splitCount = baseTabDeliveries.filter(function (d) {
-      return d.isSplit;
-    }).length;
-    var tabExactTotal = (_effectiveTabCounts$a = effectiveTabCounts[activeTab]) !== null && _effectiveTabCounts$a !== void 0 ? _effectiveTabCounts$a : baseTabDeliveries.length;
+    var _fetchedTabTotals$act, _fetchedTabTotals$act2, _quickFilters$find;
+    // v10.52: every chip counts what clicking it would list, given the other filters that
+    // are already on. A category chip is scoped by the active status; a status chip is
+    // scoped by the active category. With nothing selected both collapse to the whole tab,
+    // which is what they showed before.
+    var categoryFacetBase = baseTabDeliveries.filter(function (d) {
+      return matchesStatusFilter(d, activeStatusFilter);
+    });
+    var statusFacetBase = baseTabDeliveries.filter(function (d) {
+      return matchesCategoryFilter(d, activeQuickFilter) && matchesMartBranchFilter(d);
+    });
+    // The mart branch only narrows the Darkstores chip itself: clicking any other
+    // category chip clears the branch, so those counts must not be narrowed by it.
+    var categoryCount = function categoryCount(id) {
+      return categoryFacetBase.filter(function (d) {
+        return matchesCategoryFilter(d, id) && (id === "Darkstores" ? matchesMartBranchFilter(d) : true);
+      }).length;
+    };
+    var statusAllCount = statusFacetBase.length;
     var delayedWithRiderList = filteredDeliveries.filter(function (d) {
       return (d.deadline.includes("-") || d.deadline === "Late") && hasValidAssignedRider(d);
     });
@@ -5278,25 +5336,25 @@ function App() {
     });
     var quickFilters = [{
       id: "All",
-      label: "All (".concat(tabExactTotal, ")")
+      label: "All (".concat(categoryFacetBase.length, ")")
     }, {
       id: "Delayed",
-      label: "Delayed (".concat(lateCount, ")")
+      label: "Delayed (".concat(categoryCount("Delayed"), ")")
     }, {
       id: "Cash",
-      label: "Cash (".concat(cashCount, ")")
+      label: "Cash (".concat(categoryCount("Cash"), ")")
     }, {
       id: "Card",
-      label: "Card (".concat(cardCount, ")")
+      label: "Card (".concat(categoryCount("Card"), ")")
     }, {
       id: "Restaurants",
-      label: "Restaurants (".concat(restaurantCount, ")")
+      label: "Restaurants (".concat(categoryCount("Restaurants"), ")")
     }, {
       id: "Darkstores",
-      label: "Darkstores - Talabat Mart (".concat(darkstoreCount, ")")
+      label: "Darkstores - Talabat Mart (".concat(categoryCount("Darkstores"), ")")
     }, {
       id: "Split",
-      label: "Split Orders (".concat(splitCount, ")")
+      label: "Split Orders (".concat(categoryCount("Split"), ")")
     }];
 
     // Any quick filter, status filter, mart-branch pick, or search query narrows the
@@ -5405,7 +5463,7 @@ function App() {
         setCurrentPage(1);
       },
       className: "px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors ".concat(activeStatusFilter === "All" ? "bg-slate-900 text-white border-slate-900 shadow-sm" : "bg-white text-gray-700 border-gray-300 hover:bg-gray-100")
-    }, "All Statuses (", baseTabDeliveries.length, ")"), tabStatusSummary.orderedStatuses.map(function (stLabel) {
+    }, "All Statuses (", statusAllCount, ")"), tabStatusSummary.orderedStatuses.map(function (stLabel) {
       var stStyle = DELIVERY_STATUS_PILL_STYLES[stLabel] || {
         dot: "bg-slate-400",
         active: "bg-blue-600 text-white border-blue-600",
@@ -5544,7 +5602,7 @@ function App() {
         setCurrentPage(1);
       },
       className: "flex-shrink-0 px-2.5 py-1.5 rounded-full text-xs font-semibold border whitespace-nowrap ".concat(activeStatusFilter === "All" ? "bg-slate-900 text-white border-slate-900" : "bg-white text-gray-700 border-gray-300")
-    }, "All Statuses (", baseTabDeliveries.length, ")"), tabStatusSummary.orderedStatuses.map(function (stLabel) {
+    }, "All Statuses (", statusAllCount, ")"), tabStatusSummary.orderedStatuses.map(function (stLabel) {
       var stStyle = DELIVERY_STATUS_PILL_STYLES[stLabel] || {
         dot: "bg-slate-400",
         active: "bg-blue-600 text-white border-blue-600",
@@ -6006,10 +6064,10 @@ function App() {
         });
       }
     });
-    Object.entries(knownCouriersMeta || {}).forEach(function (_ref46) {
-      var _ref47 = _slicedToArray(_ref46, 2),
-        cid = _ref47[0],
-        meta = _ref47[1];
+    Object.entries(knownCouriersMeta || {}).forEach(function (_ref47) {
+      var _ref48 = _slicedToArray(_ref47, 2),
+        cid = _ref48[0],
+        meta = _ref48[1];
       if (!meta) return;
       var mPhone = normalizePhoneDigits(meta.phone || "");
       var phoneMatch = qPhone.core10 && mPhone.core10 === qPhone.core10 || qPhone.rawDigits.length >= 7 && mPhone.rawDigits.includes(qPhone.rawDigits);
@@ -6057,7 +6115,7 @@ function App() {
         if (!clean) return;
         try {
           window.localStorage.setItem("hurrier_firebase_web_api_key", clean);
-        } catch (_unused19) {}
+        } catch (_unused20) {}
         setFirebaseApiKey(clean);
       },
       className: "space-y-3"
@@ -6446,7 +6504,14 @@ function App() {
   }, "\u062E\u0631\u0648\u062C")), /*#__PURE__*/React.createElement("div", {
     className: "text-gray-700 font-semibold truncate",
     title: currentUser === null || currentUser === void 0 ? void 0 : currentUser.email
-  }, "\uD83D\uDC64 ", employeeName || (currentUser === null || currentUser === void 0 ? void 0 : currentUser.email))), /*#__PURE__*/React.createElement("nav", {
+  }, "\uD83D\uDC64 ", employeeName || (currentUser === null || currentUser === void 0 ? void 0 : currentUser.email)), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    onClick: function onClick() {
+      setIsZoneAuditOpen(true);
+      loadZoneAuditRollup();
+    },
+    className: "text-[10px] text-slate-500 hover:text-slate-800 underline font-semibold"
+  }, "\u062A\u062F\u0642\u064A\u0642 \u0627\u0644\u0632\u0648\u0646\u0627\u062A (\u062A\u0634\u062E\u064A\u0635)")), /*#__PURE__*/React.createElement("nav", {
     className: "flex-1 overflow-y-auto py-3 flex flex-col"
   }, SIDEBAR_ITEMS.map(function (item) {
     var isActive = activeTab === item.id;
@@ -7581,7 +7646,394 @@ function App() {
       return setCopyFailure(null);
     },
     className: "px-4 py-2 rounded-lg border border-gray-300 bg-white text-xs font-bold text-gray-700"
-  }, "\u0625\u063A\u0644\u0627\u0642"))))));
+  }, "\u0625\u063A\u0644\u0627\u0642"))))), isZoneAuditOpen && function () {
+    var statusOrder = ["Active", "Dispatched", "Queued"];
+    var zeroCounts = function zeroCounts() {
+      return {
+        arrived: 0,
+        mine: 0,
+        kept: 0,
+        noZone: 0,
+        nameOnlySp: 0,
+        idlessOnly: 0,
+        foreignOnly: 0,
+        strictWouldDrop: 0,
+        droppedLooksReal: 0,
+        droppedSplit: 0,
+        droppedToday: 0,
+        looksRealToday: 0,
+        noZoneToday: 0,
+        idlessToday: 0,
+        foreignToday: 0
+      };
+    };
+    var totals = zeroCounts();
+    var rows = statusOrder.map(function (st) {
+      var a = zoneAudit && zoneAudit[st] || null;
+      if (a) {
+        Object.keys(totals).forEach(function (k) {
+          totals[k] += Number(a[k] || 0);
+        });
+      }
+      return {
+        st: st,
+        a: a
+      };
+    });
+    var firstStamp = statusOrder.map(function (st) {
+      return zoneAudit ? zoneAudit[st] : null;
+    }).filter(Boolean).map(function (a) {
+      return Number(a.at || 0);
+    }).filter(function (n) {
+      return n > 0;
+    })[0];
+    var asOf = firstStamp ? formatExactTimeSeconds(firstStamp) : "—";
+    var rollSessions = zoneAuditRollup && zoneAuditRollup.sessions ? Object.entries(zoneAuditRollup.sessions) : [];
+    var rollAt = Number(zoneAuditRollup && zoneAuditRollup.at) || 0;
+    var dayKey = zoneAuditRollup && zoneAuditRollup.dayKey || zoneAudit && zoneAudit.Active && zoneAudit.Active.dayKey || "—";
+    var cellR = {
+      padding: "5px 7px",
+      borderBottom: "1px solid #e5e7eb",
+      textAlign: "right",
+      fontVariantNumeric: "tabular-nums",
+      whiteSpace: "nowrap"
+    };
+    var cellL = Object.assign({}, cellR, {
+      textAlign: "left",
+      fontWeight: 700
+    });
+    var headR = {
+      padding: "5px 7px",
+      borderBottom: "2px solid #94a3b8",
+      textAlign: "right",
+      fontWeight: 700,
+      whiteSpace: "nowrap",
+      fontSize: 11,
+      color: "#334155"
+    };
+    var headL = Object.assign({}, headR, {
+      textAlign: "left"
+    });
+    var tableStyle = {
+      width: "100%",
+      borderCollapse: "collapse",
+      marginBottom: 4
+    };
+    var capStyle = {
+      fontSize: 12,
+      fontWeight: 800,
+      margin: "14px 0 4px"
+    };
+    var num = function num(v) {
+      return v === null || v === undefined ? "—" : String(v);
+    };
+    return /*#__PURE__*/React.createElement("div", {
+      onClick: function onClick() {
+        return setIsZoneAuditOpen(false);
+      },
+      style: {
+        position: "fixed",
+        inset: 0,
+        background: "rgba(15,23,42,0.55)",
+        zIndex: 60,
+        display: "flex",
+        alignItems: "flex-start",
+        justifyContent: "center",
+        padding: 16,
+        overflow: "auto"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      onClick: function onClick(e) {
+        return e.stopPropagation();
+      },
+      style: {
+        background: "#ffffff",
+        borderRadius: 12,
+        boxShadow: "0 20px 50px rgba(0,0,0,0.35)",
+        width: "100%",
+        maxWidth: 980,
+        padding: 18,
+        marginTop: 16,
+        color: "#0f172a",
+        fontSize: 12,
+        direction: "ltr"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: "flex",
+        alignItems: "flex-start",
+        justifyContent: "space-between",
+        gap: 12
+      }
+    }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 17,
+        fontWeight: 800
+      }
+    }, "Zone audit \u2014 diagnostic only"), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 11,
+        color: "#475569",
+        marginTop: 2
+      }
+    }, "Counts what a strict zone filter would drop. Nothing on the board is filtered by this.")), /*#__PURE__*/React.createElement("button", {
+      type: "button",
+      onClick: function onClick() {
+        return setIsZoneAuditOpen(false);
+      },
+      style: {
+        border: "1px solid #cbd5e1",
+        background: "#f8fafc",
+        borderRadius: 8,
+        padding: "6px 12px",
+        fontWeight: 700,
+        fontSize: 12,
+        cursor: "pointer",
+        color: "#334155"
+      }
+    }, "Close")), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 11,
+        color: "#334155",
+        margin: "8px 0 4px",
+        direction: "rtl",
+        textAlign: "right"
+      }
+    }, "\u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u062F\u064A \u062A\u0634\u062E\u064A\u0635 \u0628\u0633: \u0628\u062A\u062D\u0633\u0628 \u0643\u0627\u0645 \u0623\u0648\u0631\u062F\u0631 \u0647\u064A\u062A\u0634\u0627\u0644 \u0644\u0648 \u0641\u0644\u062A\u0631 \u0627\u0644\u0632\u0648\u0646 \u0628\u0642\u0649 \u0635\u0627\u0631\u0645. \u0645\u0641\u064A\u0634 \u062D\u0627\u062C\u0629 \u0639\u0644\u0649 \u0627\u0644\u0644\u0648\u062D\u0629 \u0627\u062A\u063A\u064A\u0631\u062A."), /*#__PURE__*/React.createElement("div", {
+      style: capStyle
+    }, "This tab \u2014 latest cycle"), /*#__PURE__*/React.createElement("table", {
+      style: tableStyle
+    }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+      style: headL
+    }, "Status"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Arrived"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "In my zones"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Kept today"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "No zone data"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Name only, no id"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Other zones only"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Strict would drop"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "of those look real"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "of those split"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref49) {
+      var st = _ref49.st,
+        a = _ref49.a;
+      return /*#__PURE__*/React.createElement("tr", {
+        key: st
+      }, /*#__PURE__*/React.createElement("td", {
+        style: cellL
+      }, st), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.arrived)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.mine)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.kept)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.noZone)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.nameOnlySp)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.foreignOnly)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.strictWouldDrop)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.droppedLooksReal)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.droppedSplit)));
+    }), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellL, {
+        borderBottom: "none"
+      })
+    }, "Total"), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.arrived), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.mine), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.kept), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.noZone), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.nameOnlySp), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.foreignOnly), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.strictWouldDrop), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.droppedLooksReal), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.droppedSplit)))), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 10,
+        color: "#64748b"
+      }
+    }, "Arrived = orders the feeder fetched for that status in the last cycle. Kept today = what the current filter actually let through. Strict would drop = arrived minus in my zones. Look real = has a courier and a deadline that already passed."), /*#__PURE__*/React.createElement("div", {
+      style: capStyle
+    }, "This tab \u2014 today, distinct orders"), /*#__PURE__*/React.createElement("table", {
+      style: tableStyle
+    }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+      style: headL
+    }, "Status"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Would drop"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "of those look real"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "No zone data"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Name only, no id"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Other zones only"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref50) {
+      var st = _ref50.st,
+        a = _ref50.a;
+      return /*#__PURE__*/React.createElement("tr", {
+        key: st
+      }, /*#__PURE__*/React.createElement("td", {
+        style: cellL
+      }, st), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.droppedToday)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.looksRealToday)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.noZoneToday)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.idlessToday)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.foreignToday)));
+    }), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellL, {
+        borderBottom: "none"
+      })
+    }, "Total"), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.droppedToday), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.looksRealToday), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.noZoneToday), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.idlessToday), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.foreignToday)))), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 10,
+        color: "#64748b"
+      }
+    }, "Distinct orders since local midnight, counted once each, so a 2-second cycle cannot inflate them."), /*#__PURE__*/React.createElement("div", {
+      style: capStyle
+    }, "Every session this feeder serves ", zoneAuditRollup ? "" : "(rollup not loaded)"), rollSessions.length === 0 ? /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 11,
+        color: "#64748b"
+      }
+    }, zoneAuditRollup ? "The rollup is empty." : "No rollup read yet — close and reopen this panel to try again.") : /*#__PURE__*/React.createElement("table", {
+      style: tableStyle
+    }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+      style: headL
+    }, "Session"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Zones"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Would drop today"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Look real today"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "No zone today"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Name only today"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Other zones today"))), /*#__PURE__*/React.createElement("tbody", null, rollSessions.map(function (_ref51) {
+      var _ref52 = _slicedToArray(_ref51, 2),
+        sid = _ref52[0],
+        sess = _ref52[1];
+      var t = zeroCounts();
+      Object.values(sess && sess.statuses || {}).forEach(function (st) {
+        Object.keys(t).forEach(function (k) {
+          t[k] += Number(st[k] || 0);
+        });
+      });
+      return /*#__PURE__*/React.createElement("tr", {
+        key: sid
+      }, /*#__PURE__*/React.createElement("td", {
+        style: cellL
+      }, sess && (sess.employeeName || sess.email) || sid, /*#__PURE__*/React.createElement("span", {
+        style: {
+          color: "#94a3b8",
+          fontWeight: 400
+        }
+      }, " \xB7 ", sid)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(sess && sess.zoneCount)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, t.droppedToday), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, t.looksRealToday), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, t.noZoneToday), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, t.idlessToday), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, t.foreignToday));
+    }))), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 10,
+        color: "#64748b",
+        marginTop: 10
+      }
+    }, "Day ", dayKey, " \xB7 this tab as of ", asOf, " \xB7 rollup as of", " ", rollAt ? formatExactTimeSeconds(rollAt) : "—", " \xB7 feeder v", feederScriptVersion || APP_VERSION)));
+  }());
 }
 var root = ReactDOM.createRoot(document.getElementById("root"));
 root.render(/*#__PURE__*/React.createElement(App, null));
