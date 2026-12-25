@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.53
-// @description  [v10.53] Zone audit only: publishes counts of what a strict zone filter would drop, per session and per status, and nothing else changes. Bundles, filtering and record shapes are exactly v10.51.
+// @version      10.54
+// @description  [v10.54] Zone name resolution, shipped switched off. Hurrier sends each order's zone as a name with no id, so the feeder now resolves that name against the zone list each dashboard publishes, counts what it would keep and drop, and filters only when config/zoneFilterMode says so. Default off: bundles are exactly v10.53.
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.53";
+  const SCRIPT_VERSION = "10.54";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -594,6 +594,7 @@
     // declared total was right OR that our own fetched count is complete.
     let reachedNaturalEnd = firstRecords.length < 50;
     let hitPageCap = false;
+    let pagesFetched = 1;
     // Pages come back sorted most-urgent-first, so once a page's LAST record is already
     // beyond the 15-minute cutoff, every record on every later page is guaranteed to be
     // at least as far away — there is no point fetching further pages for this status.
@@ -648,6 +649,7 @@
             pastDelayCutoff = true;
           }
         }
+        pagesFetched += batchPages.length;
         nextPage += batchPages.length;
       }
     } else if (firstRecords.length >= 50) {
@@ -691,6 +693,7 @@
             pastDelayCutoff = true;
           }
         }
+        pagesFetched += batchPages.length;
         nextPage += batchPages.length;
       }
       if (!reachedNaturalEnd && !pastDelayCutoff && nextPage > maxPagesCap) hitPageCap = true;
@@ -752,6 +755,8 @@
       serverTotal: finalTotal,
       fetchedCount: cutoffRecords.length,
       declaredTotal: explicitTotalCount,
+      pagesFetched,
+      hitPageCap,
       dataIntegrity,
       droppedByDelayCutoff: droppedByCutoff
     };
@@ -1372,17 +1377,151 @@
   window.addEventListener("beforeunload", releaseThisTabLockAndFeeder);
   window.addEventListener("pagehide", releaseThisTabLockAndFeeder);
 
+  // ---------------------------------------------------------------------------------------
+  // v10.54 ZONE NAME RESOLUTION, SHIPPED SWITCHED OFF.
+  //
+  // Hurrier's live feed gives each order its zone as a NAME and no zone id, so an id-only
+  // filter can never tell one captain's work from another's: it sees no id, keeps the
+  // record, and every session receives the union. This resolves the name to a zone using
+  // the name list the dashboard publishes for its own session (the exact list it matches
+  // with), falling back to Hurrier's own /stats catalog, and fails closed on anything it
+  // cannot place.
+  //
+  //   off     - identical to v10.53. Ids only, keep when unknown. Counters still run.
+  //   resolve - keep only records that resolve to one of the session's own zones.
+  //   order   - resolve, and also keep every leg of an order that resolves.
+  //
+  // Nothing here filters unless config/zoneFilterMode says resolve or order.
+  // ---------------------------------------------------------------------------------------
+  let zoneFilterMode = "off";
+  const ZONE_FILTER_MODES = ["off", "resolve", "order"];
+
+  function stripSpSuffix(v) {
+    return String(v || "").replace(/\s+sp$/i, "").trim();
+  }
+  function zoneNameKey(v) {
+    return normalizeText(v).toLowerCase();
+  }
+  function zoneCityKey(v) {
+    const c = zoneNameKey(v);
+    if (!c) return "";
+    if (c.includes("alex") || c.includes("إسكندر") || c.includes("اسكندر")) return "alexandria";
+    if (
+      c.includes("cairo") ||
+      c.includes("قاهر") ||
+      c.includes("giza") ||
+      c.includes("جيز") ||
+      c.includes("october") ||
+      c.includes("أكتوبر") ||
+      c.includes("اكتوبر") ||
+      c.includes("حلوان") ||
+      c.includes("معادي")
+    ) {
+      return "cairo";
+    }
+    return c;
+  }
+  function recordStartingPoints(rec) {
+    const order = rec?.order || {};
+    if (Array.isArray(rec?.starting_points)) return rec.starting_points;
+    if (Array.isArray(order?.drop_off_address?.starting_points)) return order.drop_off_address.starting_points;
+    if (Array.isArray(order?.dropoff_address?.starting_points)) return order.dropoff_address.starting_points;
+    return [];
+  }
+  function recordZoneIds(rec) {
+    return recordStartingPoints(rec)
+      .map((sp) => (sp && typeof sp === "object" && sp.id ? Number(sp.id) : 0))
+      .filter((n) => n > 0);
+  }
+  function recordZoneNames(rec) {
+    return recordStartingPoints(rec)
+      .map((sp) => zoneNameKey(typeof sp === "string" ? sp : sp?.name))
+      .filter(Boolean);
+  }
+  function recordCityKey(rec) {
+    const order = rec?.order || {};
+    const drop = order.dropoff_address || order.drop_off_address || {};
+    return zoneCityKey(drop.city || drop.city_name || "");
+  }
+  function recordOrderKey(rec) {
+    return String(rec?.order?.id || rec?.id || "").trim();
+  }
+
+  function buildZoneContext(sess) {
+    const ids = Array.isArray(sess?.zoneIds) ? sess.zoneIds.map(Number).filter((n) => n > 0) : [];
+    const idSet = new Set(ids);
+    const publishedNames = Array.isArray(sess?.zoneNames)
+      ? sess.zoneNames.map(zoneNameKey).filter(Boolean)
+      : [];
+    const flags = sess?.zoneNameFlags && typeof sess.zoneNameFlags === "object" ? sess.zoneNameFlags : {};
+    const catalog = Array.isArray(cachedCouriersResult?.dynamicZones) ? cachedCouriersResult.dynamicZones : [];
+    const nameCities = new Map();
+    const myNameCities = new Map();
+    for (const z of catalog) {
+      const nk = zoneNameKey(z?.name);
+      if (!nk) continue;
+      const ck = zoneCityKey(z?.city);
+      if (!nameCities.has(nk)) nameCities.set(nk, new Set());
+      if (ck) nameCities.get(nk).add(ck);
+      if (idSet.has(Number(z?.id))) {
+        if (!myNameCities.has(nk)) myNameCities.set(nk, new Set());
+        if (ck) myNameCities.get(nk).add(ck);
+      }
+    }
+    let names = publishedNames;
+    let source = publishedNames.length > 0 ? "session" : "none";
+    if (names.length === 0) {
+      const fromCatalog = [];
+      for (const z of catalog) {
+        if (idSet.has(Number(z?.id))) {
+          const nk = zoneNameKey(z?.name);
+          if (nk && !fromCatalog.includes(nk)) fromCatalog.push(nk);
+        }
+      }
+      names = fromCatalog;
+      source = fromCatalog.length > 0 ? "catalog" : "none";
+    }
+    return { idSet, names, flags, nameCities, myNameCities, source };
+  }
+
+  // One place decides whether a record belongs to a session. The dry-run counters and the
+  // live filter both call this, so the numbers can never describe a rule we do not ship.
+  function classifyRecordZone(rec, ctx) {
+    const ids = recordZoneIds(rec);
+    const names = recordZoneNames(rec);
+    if (ids.some((id) => ctx.idSet.has(id))) return { keep: true, reason: "id" };
+    let ambiguous = false;
+    for (const nk of names) {
+      if (ctx.flags.manial && nk.includes("manial")) return { keep: true, reason: "name" };
+      if (ctx.flags.tahrir && nk.startsWith("tahrir")) return { keep: true, reason: "name" };
+      const hit = ctx.names.some((sz) => nk === sz || stripSpSuffix(nk) === stripSpSuffix(sz));
+      if (!hit) continue;
+      // A name that exists in more than one city is only his if the record sits in the
+      // city of HIS zone with that name. No city on the record, or no city known for his
+      // zone, means we cannot place it: fail closed and count it.
+      const cities = ctx.nameCities.get(nk);
+      if (cities && cities.size > 1) {
+        const recCity = recordCityKey(rec);
+        const myCities = ctx.myNameCities.get(nk);
+        const hisCity = Boolean(recCity && myCities && myCities.size > 0 && myCities.has(recCity));
+        if (!hisCity) {
+          ambiguous = true;
+          continue;
+        }
+      }
+      return { keep: true, reason: "name" };
+    }
+    if (ambiguous) return { keep: false, reason: "ambiguous" };
+    if (ids.length > 0) return { keep: false, reason: "foreignId" };
+    if (names.length > 0) return { keep: false, reason: "nameNoMatch" };
+    return { keep: false, reason: "noZone" };
+  }
+
+  // v10.53 behaviour, kept verbatim for mode "off": ids only, keep when the zone is unknown.
   function filterRecordByZones(rec, targetZoneIds) {
     if (!Array.isArray(targetZoneIds) || targetZoneIds.length === 0) return true;
     const idSet = new Set(targetZoneIds.map(Number));
-    const order = rec?.order || {};
-    const sps = Array.isArray(rec?.starting_points)
-      ? rec.starting_points
-      : Array.isArray(order?.drop_off_address?.starting_points)
-      ? order.drop_off_address.starting_points
-      : Array.isArray(order?.dropoff_address?.starting_points)
-      ? order.dropoff_address.starting_points
-      : [];
+    const sps = recordStartingPoints(rec);
     if (sps.length === 0) return true;
     return sps.some((sp) => {
       if (sp && typeof sp === "object" && sp.id) {
@@ -1392,78 +1531,100 @@
     });
   }
 
-  // v10.53: DIAGNOSTIC ONLY. Counts what a strict zone filter WOULD have dropped, so the
-  // decision to tighten filtering can be made on real numbers instead of on a guess.
-  // Nothing in this function changes which records go out; it only counts them.
-  function zoneAuditForRecords(records, zIds) {
-    const idSet = new Set((Array.isArray(zIds) ? zIds : []).map(Number).filter((n) => n > 0));
+  // v10.54: the counters now describe the rule we intend to ship (name resolution), not the
+  // id-only rule that can never match Hurrier's name-only payload. They run on every cycle
+  // regardless of mode, so the numbers describe a filter that is switched off.
+  function zoneAuditForRecords(records, classes, info) {
     const a = {
       arrived: 0,
-      mine: 0,
-      withZoneId: 0,
+      hasZoneId: 0,
       noZone: 0,
       nameOnlySp: 0,
+      idMatchOnly: 0,
+      nameMatchOnly: 0,
+      resolvesToMyZone: 0,
+      nameNoMatch: 0,
+      nameAmbiguousCity: 0,
+      foreignById: 0,
+      splitLegsPulledIn: 0,
+      projectedKept: 0,
+      projectedDropped: 0,
+      droppedLooksReal: 0,
+      droppedSplit: 0,
+      // kept for the older columns and for the rollup totals
+      mine: 0,
+      withZoneId: 0,
       idlessOnly: 0,
       foreignOnly: 0,
-      strictWouldDrop: 0,
-      droppedLooksReal: 0,
-      droppedSplit: 0
+      strictWouldDrop: 0
     };
     const lists = { dropped: [], real: [], noZone: [], idless: [], foreign: [] };
     const rid = (rec) => String(rec?.id || rec?.order?.id || "").trim();
-    for (const rec of records) {
+    for (let i = 0; i < records.length; i++) {
+      const rec = records[i];
+      const cls = classes[i] || { keep: false, reason: "noZone" };
+      const ids = recordZoneIds(rec);
+      const names = recordZoneNames(rec);
       a.arrived += 1;
-      const order = rec?.order || {};
-      const sps = Array.isArray(rec?.starting_points)
-        ? rec.starting_points
-        : Array.isArray(order?.dropoff_address?.starting_points)
-        ? order.dropoff_address.starting_points
-        : Array.isArray(order?.drop_off_address?.starting_points)
-        ? order.drop_off_address.starting_points
-        : [];
-      const ids = [];
-      let anyIdless = false;
-      for (const sp of sps) {
-        if (sp && typeof sp === "object" && sp.id) ids.push(Number(sp.id));
-        else anyIdless = true;
+      if (ids.length > 0) {
+        a.hasZoneId += 1;
+        a.withZoneId += 1;
       }
-      if (sps.length === 0) {
+      if (names.length > 0 && ids.length === 0) a.idlessOnly += 1;
+      if (recordStartingPoints(rec).length === 0) {
         a.noZone += 1;
         if (rid(rec)) lists.noZone.push(rid(rec));
       }
-      if (anyIdless) a.nameOnlySp += 1;
-      if (ids.length > 0) a.withZoneId += 1;
-      if (sps.length > 0 && ids.length === 0) {
-        a.idlessOnly += 1;
-        if (rid(rec)) lists.idless.push(rid(rec));
+      if (recordStartingPoints(rec).some((sp) => !(sp && typeof sp === "object" && sp.id))) {
+        a.nameOnlySp += 1;
       }
-      if (ids.some((id) => idSet.has(id))) {
+      if (cls.reason === "id") {
+        a.idMatchOnly += 1;
         a.mine += 1;
-        continue;
-      }
-      a.strictWouldDrop += 1;
-      if (rid(rec)) lists.dropped.push(rid(rec));
-      if (ids.length > 0) {
+      } else if (cls.reason === "name") {
+        a.nameMatchOnly += 1;
+      } else if (cls.reason === "nameNoMatch") {
+        a.nameNoMatch += 1;
+      } else if (cls.reason === "ambiguous") {
+        a.nameAmbiguousCity += 1;
+      } else if (cls.reason === "foreignId") {
+        a.foreignById += 1;
         a.foreignOnly += 1;
         if (rid(rec)) lists.foreign.push(rid(rec));
       }
-      const courier = String(rec?.courier_name || rec?.courier_id || "").trim();
-      const hasCourier =
-        Boolean(courier) &&
-        courier !== "-" &&
-        courier !== "Assigning..." &&
-        courier !== "Pending Acceptance";
-      const mins = minutesUntilDeadline(rec);
-      const alreadyLate = Number.isFinite(mins) && mins < 0;
-      if (hasCourier && alreadyLate) {
-        a.droppedLooksReal += 1;
-        if (rid(rec)) lists.real.push(rid(rec));
+      if (cls.reason === "nameNoMatch" || cls.reason === "ambiguous") {
+        if (rid(rec)) lists.idless.push(rid(rec));
       }
-      const isSplit =
-        rec?.is_primary === false ||
-        (Array.isArray(order?.tags) && order.tags.includes("split_order"));
-      if (isSplit) a.droppedSplit += 1;
+      if (info.orderKeep[i]) {
+        a.projectedKept += 1;
+        if (!info.strictKeep[i]) a.splitLegsPulledIn += 1;
+      } else {
+        a.projectedDropped += 1;
+        if (rid(rec)) lists.dropped.push(rid(rec));
+        const courier = String(rec?.courier_name || rec?.courier_id || "").trim();
+        const hasCourier =
+          Boolean(courier) &&
+          courier !== "-" &&
+          courier !== "Assigning..." &&
+          courier !== "Pending Acceptance";
+        const mins = minutesUntilDeadline(rec);
+        const alreadyLate = Number.isFinite(mins) && mins < 0;
+        if (hasCourier && alreadyLate) {
+          a.droppedLooksReal += 1;
+          if (rid(rec)) lists.real.push(rid(rec));
+        }
+        const isSplit =
+          rec?.is_primary === false ||
+          (Array.isArray(rec?.order?.tags) && rec.order.tags.includes("split_order"));
+        if (isSplit) a.droppedSplit += 1;
+      }
     }
+    a.resolvesToMyZone = a.idMatchOnly + a.nameMatchOnly;
+    a.strictWouldDrop = a.arrived - a.resolvesToMyZone;
+    a.zoneNamesPublished = info.ctx.source === "session";
+    a.zoneNameCount = info.ctx.names.length;
+    a.zoneNameSource = info.ctx.source;
+    a.zoneFilterMode = info.mode;
     return { counts: a, lists };
   }
 
@@ -1768,13 +1929,55 @@
         const results = await Promise.all(
           targetSessions.map(async (sess) => {
             const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
-            const sessRecords = compact.filter((r) => filterRecordByZones(r, zIds));
-            // v10.53 diagnostic: counts only, computed on the same list, before anything is
-            // written. `kept` is what the current permissive filter actually let through.
-            const auditRun = zoneAuditForRecords(compact, zIds);
+            // v10.54: one classification per record, used by both the filter and the
+            // counters, so the dry run can never describe a rule the filter does not use.
+            const zoneCtx = buildZoneContext(sess);
+            const classes = compact.map((r) => classifyRecordZone(r, zoneCtx));
+            const strictKeep = classes.map((c) => c.keep);
+            const orderKeep = strictKeep.slice();
+            const keptOrderKeys = new Set();
+            compact.forEach((r, i) => {
+              if (!strictKeep[i]) return;
+              const k = recordOrderKey(r);
+              if (k) keptOrderKeys.add(k);
+            });
+            for (let i = 0; i < compact.length; i++) {
+              if (strictKeep[i]) continue;
+              const k = recordOrderKey(compact[i]);
+              if (k && keptOrderKeys.has(k)) orderKeep[i] = true;
+            }
+            // Never filter on a name list we do not have: with no names from the session
+            // and none in the catalog, the resolver is unusable and the filter falls back
+            // to v10.53 behaviour, so a cold start can never empty a board.
+            const resolverUsable = zoneCtx.names.length > 0;
+            const sessRecords =
+              zoneFilterMode === "off" || !resolverUsable
+                ? compact.filter((r) => filterRecordByZones(r, zIds))
+                : compact.filter((_, i) => (zoneFilterMode === "order" ? orderKeep[i] : strictKeep[i]));
+            const auditRun = zoneAuditForRecords(compact, classes, {
+              strictKeep,
+              orderKeep,
+              ctx: zoneCtx,
+              mode: zoneFilterMode
+            });
             const audit = auditRun.counts;
             audit.kept = sessRecords.length;
+            audit.resolverUsable = resolverUsable;
+            if (!resolverUsable) {
+              // Nothing would change under the new rule, because there is nothing to match
+              // against. Say so, rather than reporting a projected wipe-out.
+              audit.projectedKept = sessRecords.length;
+              audit.projectedDropped = 0;
+              audit.droppedLooksReal = 0;
+              audit.droppedSplit = 0;
+              auditRun.lists.dropped = [];
+              auditRun.lists.real = [];
+            }
             audit.at = cycleStamp;
+            audit.declaredTotal = Number(res.declaredTotal || 0);
+            audit.pagesFetched = Number(res.pagesFetched || 0);
+            audit.hitPageCap = Boolean(res.hitPageCap);
+            audit.dataIntegrity = res.dataIntegrity || "complete";
             Object.assign(audit, mergeZoneAuditDay(sess.sessionId, statusKey, auditRun.lists));
             zoneAuditLatest.set(`${sess.sessionId}|${statusKey}`, {
               sessionId: sess.sessionId,
@@ -1949,6 +2152,21 @@
       // what it receives is a cycle-N snapshot on cycle N, whether or not the feeder also
       // looked on cycles N-1 and N-2. Active is still every cycle, so the live board and the
       // badge count are untouched.
+      // v10.54 kill switch. Read once per cycle so it can be flipped without a reinstall.
+      // Absent, unreadable or anything unrecognised means "off": the filter stays exactly
+      // as v10.53 shipped it, and only the counters run.
+      try {
+        const rawMode = await firebaseReq("GET", "/config/zoneFilterMode");
+        const wanted = String(
+          rawMode && typeof rawMode === "object" ? rawMode.mode || rawMode.value || "" : rawMode || ""
+        )
+          .trim()
+          .toLowerCase();
+        zoneFilterMode = ZONE_FILTER_MODES.includes(wanted) ? wanted : "off";
+      } catch {
+        zoneFilterMode = "off";
+      }
+
       const publishSlowStatuses = completedCycleCount % SLOW_STATUS_WRITE_EVERY_N_CYCLES === 0;
       const [activeRes, dispatchedRes, queuedRes] = await Promise.all([
         fetchAllPagesForDeliveryStatus("active", unionZoneIds).then((res) =>
