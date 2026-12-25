@@ -68,7 +68,7 @@ var _React = React,
   useMemo = _React.useMemo,
   useCallback = _React.useCallback,
   useRef = _React.useRef;
-var APP_VERSION = "10.49";
+var APP_VERSION = "10.51";
 var asyncClipboardAvailable = function asyncClipboardAvailable() {
   return typeof navigator !== "undefined" && !!navigator.clipboard && typeof navigator.clipboard.writeText === "function" && !!window.isSecureContext;
 };
@@ -1236,6 +1236,49 @@ function mapHurrierCompletedRecord(rec) {
     instructions: [],
     raw: rec
   };
+}
+
+// v10.51: the bundle can carry a status's records in two shapes.
+//   legacy array:  tabRecords/<status> = [rec, rec, ...]   (order is the array order)
+//   keyed object:  tabRecords/<status> = { <deliveryId>: rec, ... }
+//                  tabOrder/<status>    = [ <deliveryId>, ... ] in display order
+// This turns either shape into the same ordered list, so the rest of the app never has
+// to know which one it received. Records that are in the object but missing from the
+// order list are appended at the end rather than dropped: a row can arrive a moment
+// before its id lands in the order list, and hiding it would look like a lost order.
+function orderTabRecords(recs, orderIds) {
+  if (Array.isArray(recs)) return recs;
+  if (!recs || _typeof(recs) !== "object") return [];
+  var byId = {};
+  var keyOrder = [];
+  Object.keys(recs).forEach(function (k) {
+    var v = recs[k];
+    if (!v || _typeof(v) !== "object") return;
+    var id = String(v.id != null && v.id !== "" ? v.id : k);
+    if (!Object.prototype.hasOwnProperty.call(byId, id)) keyOrder.push(id);
+    byId[id] = v;
+  });
+  var out = [];
+  var used = {};
+  if (Array.isArray(orderIds)) {
+    orderIds.forEach(function (rawId) {
+      var id = String(rawId);
+      if (used[id]) return;
+      var v = byId[id];
+      if (v) {
+        out.push(v);
+        used[id] = true;
+      }
+    });
+  }
+  var leftovers = keyOrder.filter(function (id) {
+    return !used[id];
+  });
+  leftovers.sort();
+  leftovers.forEach(function (id) {
+    return out.push(byId[id]);
+  });
+  return out;
 }
 function mapHurrierDeliveryRecord(rec, tabName, idx) {
   var _order$drop_off_addre, _order$dropoff_addres, _order$order_value;
@@ -2817,6 +2860,10 @@ function App() {
                   employeeName: employeeName || (currentUser === null || currentUser === void 0 ? void 0 : currentUser.email) || "",
                   zoneIds: selectedZoneIds,
                   activeTab: activeTab,
+                  // v10.51: the feeder reads this to decide which bundle shape this tab can
+                  // parse. It is sent by the same code that reads the bundle, so it is
+                  // authoritative for what this tab understands.
+                  dashVersion: APP_VERSION,
                   lastSeen: Date.now()
                 })
               });
@@ -2866,17 +2913,24 @@ function App() {
     }
     var mappedDeliveries = [];
     var tabRecs = bundle.tabRecords || {};
-    Object.entries(tabRecs).forEach(function (_ref36) {
-      var _ref37 = _slicedToArray(_ref36, 2),
-        tName = _ref37[0],
-        recs = _ref37[1];
-      if (Array.isArray(recs)) {
-        recs.forEach(function (r, idx) {
-          mappedDeliveries.push(_objectSpread(_objectSpread({}, mapHurrierDeliveryRecord(r, tName, idx)), {}, {
-            tabName: tName
-          }));
-        });
-      }
+    var tabOrder = bundle.tabOrder && _typeof(bundle.tabOrder) === "object" ? bundle.tabOrder : {};
+    // Status groups always render in this order, whatever order the keys happen to
+    // arrive in. With the keyed shape the feeder writes three separate paths, and
+    // nothing should depend on which of them reached Firebase first.
+    var TAB_STATUS_ORDER = ["Active", "Dispatched", "Queued"];
+    var tabNames = Object.keys(tabRecs);
+    var orderedTabNames = TAB_STATUS_ORDER.filter(function (n) {
+      return tabNames.includes(n);
+    }).concat(tabNames.filter(function (n) {
+      return !TAB_STATUS_ORDER.includes(n);
+    }).sort());
+    orderedTabNames.forEach(function (tName) {
+      var recs = tabRecs[tName];
+      orderTabRecords(recs, tabOrder[tName]).forEach(function (r, idx) {
+        mappedDeliveries.push(_objectSpread(_objectSpread({}, mapHurrierDeliveryRecord(r, tName, idx)), {}, {
+          tabName: tName
+        }));
+      });
     });
     setDeliveries(mappedDeliveries);
     var cutoff2h = Date.now() - 2 * 3600 * 1000;
@@ -2980,7 +3034,7 @@ function App() {
   // On-demand Order Detail Fetching (Per-Order Queue + Fast 150ms Polling & Auto-Retry)
   var hoverPrefetchTimerRef = useRef(null);
   var requestOrderDetailsFromBridge = useCallback(/*#__PURE__*/function () {
-    var _ref38 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee12(orderItem) {
+    var _ref36 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee12(orderItem) {
       var _orderItem$raw20, _orderItem$raw21;
       var opts,
         code,
@@ -3220,7 +3274,7 @@ function App() {
       }, _callee12, null, [[3, 13]]);
     }));
     return function (_x8) {
-      return _ref38.apply(this, arguments);
+      return _ref36.apply(this, arguments);
     };
   }(), [orderDetailsCache, dbFetch]);
   useEffect(function () {
@@ -3259,7 +3313,7 @@ function App() {
 
   // Live Rider Search
   var triggerLiveRiderSearch = useCallback(/*#__PURE__*/function () {
-    var _ref39 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee13(rawQuery) {
+    var _ref37 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee13(rawQuery) {
       var q, reqId, attempt, res, data;
       return _regenerator().w(function (_context15) {
         while (1) switch (_context15.p = _context15.n) {
@@ -3334,7 +3388,7 @@ function App() {
       }, _callee13, null, [[2,, 9, 10]]);
     }));
     return function (_x9) {
-      return _ref39.apply(this, arguments);
+      return _ref37.apply(this, arguments);
     };
   }(), [dbFetch]);
 
@@ -3366,7 +3420,7 @@ function App() {
     }
   };
   var copyToClipboard = useCallback(/*#__PURE__*/function () {
-    var _ref40 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee14(key, text) {
+    var _ref38 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee14(key, text) {
       var str, ok, _t10;
       return _regenerator().w(function (_context16) {
         while (1) switch (_context16.p = _context16.n) {
@@ -3416,7 +3470,7 @@ function App() {
       }, _callee14, null, [[2, 4]]);
     }));
     return function (_x0, _x1) {
-      return _ref40.apply(this, arguments);
+      return _ref38.apply(this, arguments);
     };
   }(), []);
 
@@ -3502,7 +3556,7 @@ function App() {
     return ltrLines(["\uD83D\uDCE6 ".concat(item.id), "\uD83C\uDFEA ".concat(item.vendor, " (VO #").concat(item.vo, ")"), "\uD83C\uDFCD\uFE0F ".concat(item.courier), "\uD83D\uDCF1 ".concat(phoneStr || "غير مسجل"), "\u23F0 Delay: ".concat(item.deadline), "\uD83D\uDCCD ".concat(item.status)]);
   }, []);
   var handleCopySingleFollowup = useCallback(/*#__PURE__*/function () {
-    var _ref41 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee15(e, item) {
+    var _ref39 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee15(e, item) {
       var phone, _fetched$normalized, fetched, cObj;
       return _regenerator().w(function (_context17) {
         while (1) switch (_context17.n) {
@@ -3537,11 +3591,11 @@ function App() {
       }, _callee15);
     }));
     return function (_x10, _x11) {
-      return _ref41.apply(this, arguments);
+      return _ref39.apply(this, arguments);
     };
   }(), [hasValidAssignedRider, phoneFromKnownCouriers, knownCouriersMeta, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]);
   var handleCopyBulkFollowup = useCallback(/*#__PURE__*/function () {
-    var _ref42 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17(mode, itemsList) {
+    var _ref40 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17(mode, itemsList) {
       var phoneByUid, blocks, copied;
       return _regenerator().w(function (_context19) {
         while (1) switch (_context19.n) {
@@ -3564,7 +3618,7 @@ function App() {
             phoneByUid = {};
             _context19.n = 2;
             return withinLookupBudget(Promise.all(itemsList.map(/*#__PURE__*/function () {
-              var _ref43 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16(item) {
+              var _ref41 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16(item) {
                 var phone, _fetched$normalized2, fetched, cObj;
                 return _regenerator().w(function (_context18) {
                   while (1) switch (_context18.n) {
@@ -3588,7 +3642,7 @@ function App() {
                 }, _callee16);
               }));
               return function (_x14) {
-                return _ref43.apply(this, arguments);
+                return _ref41.apply(this, arguments);
               };
             }())));
           case 2:
@@ -3609,7 +3663,7 @@ function App() {
       }, _callee17);
     }));
     return function (_x12, _x13) {
-      return _ref42.apply(this, arguments);
+      return _ref40.apply(this, arguments);
     };
   }(), [knownCouriersMeta, phoneFromKnownCouriers, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]);
 
@@ -3657,7 +3711,7 @@ function App() {
     setCompletedPage(1);
   }, []);
   var handleFetchCustomCompletedRange = useCallback(/*#__PURE__*/function () {
-    var _ref45 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19(e) {
+    var _ref43 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19(e) {
       var fromMs, toMs, reqId, attempt, res, data, mapped, _t12;
       return _regenerator().w(function (_context21) {
         while (1) switch (_context21.p = _context21.n) {
@@ -3762,7 +3816,7 @@ function App() {
       }, _callee19, null, [[3, 11, 12, 13]]);
     }));
     return function (_x15) {
-      return _ref45.apply(this, arguments);
+      return _ref43.apply(this, arguments);
     };
   }(), [customCompletedDate, customFromTime, customToTime, sessionId, selectedZoneIds, dbFetch]);
   var matchesZoneFilter = useCallback(function (item) {
@@ -4203,9 +4257,9 @@ function App() {
     });
   }, [searchQuery, activeCouriersList]);
   var getZoneDelayInfo = useCallback(function (zoneId, zsObj) {
-    var _ref47, _zsObj$delay, _zsObj$zone_delay;
+    var _ref45, _zsObj$delay, _zsObj$zone_delay;
     var st = (zsObj === null || zsObj === void 0 ? void 0 : zsObj.stat) || {};
-    var spStatDelay = Math.round(Number((_ref47 = (_zsObj$delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.delay) !== null && _zsObj$delay !== void 0 ? _zsObj$delay : st.delay) !== null && _ref47 !== void 0 ? _ref47 : 0) * 10) / 10;
+    var spStatDelay = Math.round(Number((_ref45 = (_zsObj$delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.delay) !== null && _zsObj$delay !== void 0 ? _zsObj$delay : st.delay) !== null && _ref45 !== void 0 ? _ref45 : 0) * 10) / 10;
     var parentZoneDelay = Math.round(Number((_zsObj$zone_delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.zone_delay) !== null && _zsObj$zone_delay !== void 0 ? _zsObj$zone_delay : 0) * 10) / 10;
     var effectiveDelay = spStatDelay > 0 ? spStatDelay : parentZoneDelay;
     return {
@@ -5952,10 +6006,10 @@ function App() {
         });
       }
     });
-    Object.entries(knownCouriersMeta || {}).forEach(function (_ref48) {
-      var _ref49 = _slicedToArray(_ref48, 2),
-        cid = _ref49[0],
-        meta = _ref49[1];
+    Object.entries(knownCouriersMeta || {}).forEach(function (_ref46) {
+      var _ref47 = _slicedToArray(_ref46, 2),
+        cid = _ref47[0],
+        meta = _ref47[1];
       if (!meta) return;
       var mPhone = normalizePhoneDigits(meta.phone || "");
       var phoneMatch = qPhone.core10 && mPhone.core10 === qPhone.core10 || qPhone.rawDigits.length >= 7 && mPhone.rawDigits.includes(qPhone.rawDigits);
