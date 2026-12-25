@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.50
-// @description  [v10.50] Fewer bytes, same board: a status array that has not changed since the last accepted write is not resent, Dispatched and Queued are published every third cycle instead of every cycle, and the on-demand fast lane polls every 1000ms instead of 120ms. No change to the bundle shape and no change to what the dashboard reads.
+// @version      10.51
+// @description  [v10.51] Per-record bundle for dashboards that ask for it: a tab running 10.51 or newer reports its version in the heartbeat and receives each order under its own key with a separate id list for order, so one changed order sends one order instead of the whole board. Every other tab keeps receiving the array exactly as in 10.50.
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.50";
+  const SCRIPT_VERSION = "10.51";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -119,6 +119,22 @@
     }
     el.style.backgroundColor = bgColor;
     el.textContent = text;
+  }
+
+  // v10.51: does this session's dashboard build understand the keyed bundle shape?
+  // Missing, empty or unparseable version means no — an unknown tab always gets the array.
+  function supportsKeyedShape(sess) {
+    const raw = String((sess && sess.dashVersion) || "").trim();
+    if (!raw) return false;
+    const have = raw.split(".").map((n) => parseInt(n, 10) || 0);
+    const need = KEYED_SHAPE_MIN_DASH_VERSION.split(".").map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(have.length, need.length);
+    for (let i = 0; i < len; i++) {
+      const a = have[i] || 0;
+      const b = need[i] || 0;
+      if (a !== b) return a > b;
+    }
+    return true;
   }
 
   function compareVersions(a, b) {
@@ -1269,6 +1285,12 @@
   // matches, so any drift between "what we think Firebase holds" and what it actually holds
   // heals itself inside two minutes. Costs about 1.7 percent of the array traffic.
   const FULL_ARRAY_RESYNC_EVERY_N_CYCLES = 60;
+  // v10.51: a dashboard build that reports at least this version in its heartbeat gets the
+  // keyed bundle shape. Anything older, or a session that has not reported a version at all
+  // (a tab opened seconds ago, or a build from before this change), keeps the array.
+  const KEYED_SHAPE_MIN_DASH_VERSION = "10.51";
+  // A full rewrite of every record, for the same reason as the array resync above.
+  const KEYED_RESYNC_EVERY_N_CYCLES = 60;
   let ownsLocalTabLock = true;
   let isCurrentLeader = true;
   let isRelayLeader = true;
@@ -1379,6 +1401,11 @@
   // liveness/count fields are. Keyed by sessionId|statusKey; cleared on a failed write so a
   // rejected payload is never treated as published.
   const lastAcceptedArrayJson = new Map();
+  // v10.51: what this feeder last wrote for a session+status, in whichever shape that
+  // session asked for, so the next cycle can send only the difference.
+  //   { mode: "array", arrayJson }
+  //   { mode: "keyed", orderJson, records: Map(id -> { json, key }) }
+  const sessionShapeState = new Map();
 
   async function mainSyncLoop() {
     if (isMainLoopRunning) {
@@ -1621,7 +1648,7 @@
       const writeStatusSlice = async (statusKey, res) => {
         const compact = res.records.map(compactDeliveryRecord);
         const results = await Promise.all(
-          targetSessions.map((sess) => {
+          targetSessions.map(async (sess) => {
             const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
             const sessRecords = compact.filter((r) => filterRecordByZones(r, zIds));
             // When we trust our own walk (dataIntegrity "complete"), this session's own
@@ -1636,17 +1663,8 @@
                 : Math.round(
                     res.serverTotal * (sessRecords.length / Math.max(1, res.records.length))
                   );
-            // v10.50: if this session's array for this status is byte-identical to what
-            // Firebase already holds, leave tabRecords/<status> out of the PATCH entirely.
-            // The small fields below still go, so liveness, counts and integrity stay fresh;
-            // the board itself is only sent when it actually changed.
-            const arrayKey = `${sess.sessionId}|${statusKey}`;
-            const arrayJson = JSON.stringify(sessRecords);
-            const forceFullArray =
-              completedCycleCount > 0 &&
-              completedCycleCount % FULL_ARRAY_RESYNC_EVERY_N_CYCLES === 0;
-            const arrayUnchanged =
-              !forceFullArray && lastAcceptedArrayJson.get(arrayKey) === arrayJson;
+            const shapeKey = `${sess.sessionId}|${statusKey}`;
+            const previousState = sessionShapeState.get(shapeKey);
             const patchBody = {
               scriptVersion: SCRIPT_VERSION,
               updatedAt: cycleStamp,
@@ -1657,19 +1675,128 @@
               [`dataIntegrity/${statusKey}`]: res.dataIntegrity || "complete",
               activeViewers: activeViewersSummary
             };
-            if (!arrayUnchanged) {
-              patchBody[`tabRecords/${statusKey}`] = sessRecords;
+            const commit = (state) =>
+              firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, patchBody)
+                .then(() => {
+                  sessionShapeState.set(shapeKey, state);
+                  lastAcceptedArrayJson.delete(shapeKey);
+                  return true;
+                })
+                .catch((err) => {
+                  lastWriteError = err?.message || "ERR";
+                  // Forget what we thought Firebase held, so the next cycle resends
+                  // everything rather than assuming a write that may not have landed.
+                  sessionShapeState.delete(shapeKey);
+                  lastAcceptedArrayJson.delete(shapeKey);
+                  return false;
+                });
+
+            if (!supportsKeyedShape(sess)) {
+              // ---- legacy array shape, exactly as v10.50 ----
+              const arrayJson = JSON.stringify(sessRecords);
+              const forceFullArray =
+                completedCycleCount > 0 &&
+                completedCycleCount % FULL_ARRAY_RESYNC_EVERY_N_CYCLES === 0;
+              const arrayUnchanged =
+                !forceFullArray &&
+                previousState &&
+                previousState.mode === "array" &&
+                previousState.arrayJson === arrayJson;
+              if (!arrayUnchanged) {
+                // Writing the array at the node path replaces the whole node, so this also
+                // clears any per-record keys left by an earlier keyed write.
+                patchBody[`tabRecords/${statusKey}`] = sessRecords;
+              }
+              if (previousState && previousState.mode === "keyed") {
+                patchBody[`tabOrder/${statusKey}`] = null;
+              }
+              return commit({ mode: "array", arrayJson });
             }
-            return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, patchBody)
-              .then(() => {
-                if (!arrayUnchanged) lastAcceptedArrayJson.set(arrayKey, arrayJson);
-                return true;
-              })
-              .catch((err) => {
-                lastWriteError = err?.message || "ERR";
-                lastAcceptedArrayJson.delete(arrayKey);
-                return false;
+
+            // ---- keyed shape, for dashboards that report 10.51 or newer ----
+            const desired = new Map();
+            const orderArr = [];
+            for (const r of sessRecords) {
+              const id = String(r && r.id != null ? r.id : "").trim();
+              if (!id || desired.has(id)) continue;
+              orderArr.push(id);
+              desired.set(id, { json: JSON.stringify(r), key: safeFbKey(id), rec: r });
+            }
+            const orderJson = JSON.stringify(orderArr);
+
+            // What do we believe is in the node right now? Our own last write when we have
+            // one; otherwise one read, so leftovers from an earlier run (or from the array
+            // shape) are deleted rather than left behind for ever.
+            let previous = null; // Map(id -> { json, key })
+            let staleKeys = [];
+            if (previousState && previousState.mode === "keyed") {
+              previous = previousState.records;
+            } else if (previousState && previousState.mode === "array") {
+              let arr = [];
+              try {
+                arr = JSON.parse(previousState.arrayJson || "[]");
+              } catch {}
+              previous = new Map();
+              (Array.isArray(arr) ? arr : []).forEach((r) => {
+                const id = String(r && r.id != null ? r.id : "").trim();
+                if (id) previous.set(id, { json: JSON.stringify(r), key: safeFbKey(id) });
               });
+              staleKeys = Array.from({ length: Array.isArray(arr) ? arr.length : 0 }, (_, i) =>
+                String(i)
+              );
+            } else {
+              const existing = await firebaseReq(
+                "GET",
+                `/session_bundles/${encodeURIComponent(sess.sessionId)}/tabRecords/${statusKey}`
+              ).catch(() => null);
+              previous = new Map();
+              if (existing && typeof existing === "object") {
+                for (const [k, v] of Object.entries(existing)) {
+                  if (!v || typeof v !== "object") continue;
+                  const id = String(v.id != null && v.id !== "" ? v.id : k).trim();
+                  if (!id) continue;
+                  previous.set(id, { json: JSON.stringify(v), key: k });
+                  if (/^\d+$/.test(k)) staleKeys.push(k);
+                }
+              }
+            }
+
+            const forceFullKeyed =
+              completedCycleCount > 0 &&
+              completedCycleCount % KEYED_RESYNC_EVERY_N_CYCLES === 0;
+            // Coming from the array shape (or from nothing), the same records live under
+            // numeric keys. They have to be written under their own keys even when their
+            // content has not changed, or the numeric keys get deleted and the node ends up
+            // empty. This was caught by the switch test, not by reading the code.
+            const shapeChangedToKeyed = !previousState || previousState.mode !== "keyed";
+            let changedRecords = 0;
+            for (const [id, entry] of desired) {
+              const before = previous.get(id);
+              if (forceFullKeyed || shapeChangedToKeyed || !before || before.json !== entry.json) {
+                patchBody[`tabRecords/${statusKey}/${entry.key}`] = entry.rec;
+                changedRecords += 1;
+              }
+            }
+            // An order that left this status has to be deleted by key. This is the write
+            // that keeps a board honest: without it the row would sit there for ever.
+            for (const [id, before] of previous) {
+              if (desired.has(id)) continue;
+              patchBody[`tabRecords/${statusKey}/${before.key}`] = null;
+            }
+            for (const k of staleKeys) {
+              if (desired.has(k)) continue;
+              patchBody[`tabRecords/${statusKey}/${k}`] = null;
+            }
+            const orderUnchanged =
+              previousState &&
+              previousState.mode === "keyed" &&
+              previousState.orderJson === orderJson &&
+              !forceFullKeyed;
+            if (!orderUnchanged) patchBody[`tabOrder/${statusKey}`] = orderArr;
+
+            const nextRecords = new Map();
+            for (const [id, entry] of desired) nextRecords.set(id, { json: entry.json, key: entry.key });
+            return commit({ mode: "keyed", orderJson, records: nextRecords });
           })
         );
         const okCount = results.filter(Boolean).length;
