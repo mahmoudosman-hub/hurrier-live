@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.54 -->
+<!-- Hurrier Live Operations Dashboard v10.56 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.54</title>
+  <title>Hurrier Live Operations Dashboard v10.56</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,7 +38,7 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.54...
+      Loading Hurrier Live Operations Dashboard v10.56...
     </div>
   </div>
 
@@ -68,7 +68,7 @@ var _React = React,
   useMemo = _React.useMemo,
   useCallback = _React.useCallback,
   useRef = _React.useRef;
-var APP_VERSION = "10.54";
+var APP_VERSION = "10.56";
 var asyncClipboardAvailable = function asyncClipboardAvailable() {
   return typeof navigator !== "undefined" && !!navigator.clipboard && typeof navigator.clipboard.writeText === "function" && !!window.isSecureContext;
 };
@@ -7679,6 +7679,7 @@ function App() {
         idMatchOnly: 0,
         nameMatchOnly: 0,
         nameNoMatch: 0,
+        nameNoMatchMyCourier: 0,
         nameAmbiguousCity: 0,
         projectedKept: 0,
         projectedDropped: 0,
@@ -7944,7 +7945,9 @@ function App() {
       style: headR
     }, "Name no match"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "Ambiguous city"), /*#__PURE__*/React.createElement("th", {
+    }, "No match, my courier"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Ambiguous city (kept)"), /*#__PURE__*/React.createElement("th", {
       style: headR
     }, "Projected kept"), /*#__PURE__*/React.createElement("th", {
       style: headR
@@ -7966,6 +7969,8 @@ function App() {
       }, num(a && a.nameMatchOnly)), /*#__PURE__*/React.createElement("td", {
         style: cellR
       }, num(a && a.nameNoMatch)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.nameNoMatchMyCourier)), /*#__PURE__*/React.createElement("td", {
         style: cellR
       }, num(a && a.nameAmbiguousCity)), /*#__PURE__*/React.createElement("td", {
         style: cellR
@@ -8003,6 +8008,11 @@ function App() {
         fontWeight: 800,
         borderBottom: "none"
       })
+    }, totals.nameNoMatchMyCourier), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
     }, totals.nameAmbiguousCity), /*#__PURE__*/React.createElement("td", {
       style: Object.assign({}, cellR, {
         fontWeight: 800,
@@ -8023,7 +8033,7 @@ function App() {
         fontSize: 10,
         color: "#64748b"
       }
-    }, "Zone names published by this tab: ", zoneNamesPublished ? "yes" : "no", " (", zoneNameCount, " names, from", " ", zoneNameSource, "). When it says no, the feeder keeps everything and never filters on names."), /*#__PURE__*/React.createElement("div", {
+    }, "Zone names published by this tab: ", zoneNamesPublished ? "yes" : "no", " (", zoneNameCount, " names, from", " ", zoneNameSource, "). When it says no, the feeder keeps everything and never filters on names. From v10.56 the filter drops only an order that positively names a zone that is not yours: orders with no zone data are kept, and an order whose zone name exists in two cities is kept and counted under \"Ambiguous city (kept)\". \"No match, my courier\" counts the name-no-match orders whose rider is one of yours, so a zero there means those drops belong to other captains."), /*#__PURE__*/React.createElement("div", {
       style: capStyle
     }, "Fetch integrity"), /*#__PURE__*/React.createElement("table", {
       style: tableStyle
