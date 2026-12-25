@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.58
+// @version      10.59
 // @description  [v10.57] Zone name resolution ON: an order that does not resolve to one of a session's own zones is not published to that session. The filter drops only an order that positively names a zone that is not the session's: orders with no zone data, and orders whose zone name exists in two cities, are kept and counted. Both legs of a split order stay together, and a session whose zone names cannot all be resolved is left untouched. config/zoneFilterMode "off" restores v10.53 behaviour, "resolve" drops the cross-status leg pairing.
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.58";
+  const SCRIPT_VERSION = "10.59";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1317,6 +1317,22 @@
   // purely on Queued/Dispatched/Active — which is what actually needs to stay near-live.
   const COURIERS_REFRESH_INTERVAL_MS = 6000;
   let cachedCouriersResult = { couriers: [], zoneStats: [], dynamicZones: [] };
+
+  // v10.59: which couriers are actually on the board. The zone-matched courier list only
+  // contains riders whose own starting_point_id is one of the session's zones, so a rider
+  // from another zone who is holding one of his orders never reached the dashboard and its
+  // phone could not be shown. These ids come from the records that were just published.
+  // sessionId -> Map(courierId -> lastSeenMs)
+  const assignedCouriersBySession = new Map();
+  // Courier ids whose detail came back without a phone, or failed: do not ask again for a
+  // while, or we would hammer the endpoint every two seconds for a number that does not exist.
+  const courierPhoneCooldown = new Map();
+  const ASSIGNED_COURIER_TTL_MS = 10 * 60 * 1000;
+  const COURIER_PHONE_COOLDOWN_MS = 10 * 60 * 1000;
+  const COURIER_PHONE_FETCH_PER_CYCLE = 8;
+  // What we last wrote per session, so an unchanged map is not resent every cycle.
+  const lastCourierPhonesJson = new Map();
+  const lastCourierPhoneStats = new Map();
   let cachedCouriersZonesKey = "";
   let cachedCouriersAt = 0;
 
@@ -2094,6 +2110,18 @@
               mode: zoneFilterMode,
               hisCourierIds
             });
+            // v10.59: remember who is holding the orders we just kept, so the courier round
+            // can publish their phone even when their own zone is not one of his.
+            const assignedNow = Date.now();
+            let assignedMap = assignedCouriersBySession.get(sess.sessionId);
+            if (!assignedMap) {
+              assignedMap = new Map();
+              assignedCouriersBySession.set(sess.sessionId, assignedMap);
+            }
+            for (const r of sessRecords) {
+              const cid = String(r?.courier_id || "").trim();
+              if (cid) assignedMap.set(cid, assignedNow);
+            }
             const audit = auditRun.counts;
             audit.kept = sessRecords.length;
             audit.resolverUsable = resolverUsable;
@@ -2345,7 +2373,7 @@
       lastCompletedCycleDurationMs = Date.now() - mainLoopStartedAt;
 
       const courierWriteResults = await Promise.all(
-        targetSessions.map((sess) => {
+        targetSessions.map(async (sess) => {
           const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
           const zSet = new Set(zIds);
           const sessCouriers = couriersData.couriers.filter((c) =>
@@ -2366,14 +2394,86 @@
               zSet.has(Number(zs.id)) ||
               sessZoneNames.has(String(zs.name || "").trim().toLowerCase())
           );
-          return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
+          // v10.59: phones for the riders on this board who are not in the zone slice.
+          // Only the phone is published — no profile, no status, no home zone — and only
+          // for couriers that are actually holding one of this session's orders.
+          const phoneNow = Date.now();
+          const assignedMap = assignedCouriersBySession.get(sess.sessionId) || new Map();
+          for (const [cid, ts] of Array.from(assignedMap.entries())) {
+            if (phoneNow - Number(ts || 0) > ASSIGNED_COURIER_TTL_MS) assignedMap.delete(cid);
+          }
+          const inSlice = new Set(sessCouriers.map((c) => String(c.id || c.courier_id || "")));
+          const courierPhones = {};
+          const needFetch = [];
+          for (const cid of assignedMap.keys()) {
+            if (!cid || inSlice.has(cid)) continue;
+            const cached = latestCachedCouriersById.get(cid);
+            if (cached && cached.phone_number) {
+              courierPhones[cid] = cached.phone_number;
+              continue;
+            }
+            const cool = courierPhoneCooldown.get(cid);
+            if (cool && phoneNow - cool < COURIER_PHONE_COOLDOWN_MS) continue;
+            needFetch.push(cid);
+          }
+          let phonesAdded = 0;
+          if (needFetch.length > 0) {
+            await Promise.all(
+              needFetch.slice(0, COURIER_PHONE_FETCH_PER_CYCLE).map(async (cid) => {
+                try {
+                  const res = await hurrierGet(
+                    `/dispatcher-dashboard/couriers/${encodeURIComponent(cid)}`
+                  );
+                  const okRes =
+                    res && (res.id || res.courier?.id || res.user_id || res.courier?.user_id);
+                  const norm = okRes
+                    ? normalizeCourierObject({ courier: res.courier || res }, 0)
+                    : null;
+                  if (norm) latestCachedCouriersById.set(norm.id, norm);
+                  if (norm && norm.phone_number) {
+                    courierPhones[cid] = norm.phone_number;
+                    courierPhoneCooldown.delete(cid);
+                    phonesAdded += 1;
+                  } else {
+                    courierPhoneCooldown.set(cid, Date.now());
+                  }
+                } catch {
+                  courierPhoneCooldown.set(cid, Date.now());
+                }
+              })
+            );
+          }
+          const phoneStats = {
+            published: Object.keys(courierPhones).length,
+            added: phonesAdded,
+            assigned: assignedMap.size,
+            inSlice: inSlice.size,
+            pending: Math.max(0, needFetch.length - Math.min(needFetch.length, COURIER_PHONE_FETCH_PER_CYCLE)),
+            cooling: Array.from(assignedMap.keys()).filter((cid) => {
+              const cool = courierPhoneCooldown.get(cid);
+              return cool && phoneNow - cool < COURIER_PHONE_COOLDOWN_MS;
+            }).length,
+            at: phoneNow
+          };
+          const phonesJson = JSON.stringify(courierPhones);
+          const statsJson = JSON.stringify(phoneStats);
+          const patch = {
             scriptVersion: SCRIPT_VERSION,
             updatedAt: cycleStamp,
             cycleDurationMs: lastCompletedCycleDurationMs,
             couriers: sessCouriers,
             zoneStats: sessZoneStats,
             activeViewers: activeViewersSummary
-          })
+          };
+          if (lastCourierPhonesJson.get(sess.sessionId) !== phonesJson) {
+            patch.courierPhones = courierPhones;
+            lastCourierPhonesJson.set(sess.sessionId, phonesJson);
+          }
+          if (lastCourierPhoneStats.get(sess.sessionId) !== statsJson) {
+            patch.courierPhoneStats = phoneStats;
+            lastCourierPhoneStats.set(sess.sessionId, statsJson);
+          }
+          return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, patch)
             .then(() => true)
             .catch((err) => {
               lastWriteError = err?.message || "ERR";
