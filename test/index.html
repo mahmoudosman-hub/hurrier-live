@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.51 -->
+<!-- Hurrier Live Operations Dashboard v10.52 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.51</title>
+  <title>Hurrier Live Operations Dashboard v10.52</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,7 +38,7 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.51...
+      Loading Hurrier Live Operations Dashboard v10.52...
     </div>
   </div>
 
@@ -68,7 +68,7 @@ var _React = React,
   useMemo = _React.useMemo,
   useCallback = _React.useCallback,
   useRef = _React.useRef;
-var APP_VERSION = "10.51";
+var APP_VERSION = "10.52";
 var asyncClipboardAvailable = function asyncClipboardAvailable() {
   return typeof navigator !== "undefined" && !!navigator.clipboard && typeof navigator.clipboard.writeText === "function" && !!window.isSecureContext;
 };
@@ -3862,6 +3862,29 @@ function App() {
     if (item.id && item.id !== "-" && zoneMatchedParentOrderKeys.has("code:".concat(item.id))) return true;
     return false;
   }, [matchesZoneFilter, zoneMatchedParentOrderKeys]);
+
+  // v10.52: one place for each filter test, so the number printed on a chip and the list
+  // you get by clicking that chip cannot drift apart. The predicates are exactly the ones
+  // the list already used; they have only been lifted out of it.
+  var matchesCategoryFilter = useCallback(function (d, categoryId) {
+    if (categoryId === "Delayed") return d.deadline.includes("-") || d.deadline === "Late";
+    if (categoryId === "Cash") return d.instructions.includes("Cash");
+    if (categoryId === "Card") return d.instructions.includes("Card");
+    if (categoryId === "Darkstores") return isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
+    if (categoryId === "Restaurants") {
+      var isDs = isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
+      return !isDs && (d.instructions.includes("Restaurants") || d.instructions.includes("Supermarket"));
+    }
+    if (categoryId === "Split") return Boolean(d.isSplit);
+    return true;
+  }, []);
+  var matchesStatusFilter = useCallback(function (d, statusLabel) {
+    if (statusLabel === "All") return true;
+    return normalizeText(d.status).toLowerCase() === normalizeText(statusLabel).toLowerCase();
+  }, []);
+  var matchesMartBranchFilter = useCallback(function (d) {
+    return !(activeQuickFilter === "Darkstores" && selectedMartBranch !== "ALL") || normalizeText(extractMartBranchLabel(d.vendor)) === normalizeText(selectedMartBranch);
+  }, [activeQuickFilter, selectedMartBranch]);
   var baseTabDeliveries = useMemo(function () {
     return deliveries.filter(function (d) {
       if (d.tabName !== activeTab) return false;
@@ -3869,9 +3892,15 @@ function App() {
       return matchesZoneFilterWithSiblings(d);
     });
   }, [deliveries, activeTab, selectedCity, matchesZoneFilterWithSiblings]);
+
+  // v10.52: the status chips count what clicking them would list, which is the active
+  // category (and mart branch) applied first. With no category selected this is the whole
+  // tab, exactly as before.
   var tabStatusSummary = useMemo(function () {
     var counts = {};
-    baseTabDeliveries.forEach(function (d) {
+    baseTabDeliveries.filter(function (d) {
+      return matchesCategoryFilter(d, activeQuickFilter) && matchesMartBranchFilter(d);
+    }).forEach(function (d) {
       var st = normalizeText(d.status || "Active");
       counts[st] = (counts[st] || 0) + 1;
     });
@@ -3885,7 +3914,7 @@ function App() {
       counts: counts,
       orderedStatuses: orderedStatuses
     };
-  }, [baseTabDeliveries, activeStatusFilter]);
+  }, [baseTabDeliveries, activeStatusFilter, activeQuickFilter, matchesCategoryFilter, matchesMartBranchFilter]);
   var martBranchesSummary = useMemo(function () {
     var martOrders = baseTabDeliveries.filter(function (d) {
       return isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
@@ -3914,25 +3943,9 @@ function App() {
     var q = searchQuery.trim().toLowerCase();
     var qPhone = normalizePhoneDigits(searchQuery);
     var list = baseTabDeliveries.filter(function (d) {
-      if (activeQuickFilter === "Delayed" && !(d.deadline.includes("-") || d.deadline === "Late")) return false;
-      if (activeQuickFilter === "Cash" && !d.instructions.includes("Cash")) return false;
-      if (activeQuickFilter === "Card" && !d.instructions.includes("Card")) return false;
-      if (activeQuickFilter === "Darkstores" && !(isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores"))) {
-        return false;
-      }
-      if (activeQuickFilter === "Darkstores" && selectedMartBranch !== "ALL" && normalizeText(extractMartBranchLabel(d.vendor)) !== normalizeText(selectedMartBranch)) {
-        return false;
-      }
-      if (activeQuickFilter === "Restaurants") {
-        var isDs = isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
-        if (isDs || !(d.instructions.includes("Restaurants") || d.instructions.includes("Supermarket"))) {
-          return false;
-        }
-      }
-      if (activeQuickFilter === "Split" && !d.isSplit) return false;
-      if (activeStatusFilter !== "All" && normalizeText(d.status).toLowerCase() !== normalizeText(activeStatusFilter).toLowerCase()) {
-        return false;
-      }
+      if (!matchesCategoryFilter(d, activeQuickFilter)) return false;
+      if (!matchesMartBranchFilter(d)) return false;
+      if (!matchesStatusFilter(d, activeStatusFilter)) return false;
       if (!q) return true;
       var cMeta = d.courierId ? knownCouriersMeta[d.courierId] : null;
       var cUserId = String((cMeta === null || cMeta === void 0 ? void 0 : cMeta.userId) || "");
@@ -3952,7 +3965,7 @@ function App() {
       });
     }
     return list;
-  }, [baseTabDeliveries, activeQuickFilter, activeStatusFilter, selectedMartBranch, searchQuery, knownCouriersMeta, orderSortMode]);
+  }, [baseTabDeliveries, activeQuickFilter, activeStatusFilter, selectedMartBranch, searchQuery, knownCouriersMeta, matchesCategoryFilter, matchesStatusFilter, matchesMartBranchFilter, orderSortMode]);
   var effectiveTabCounts = useMemo(function () {
     var counts = {
       Queued: 0,
@@ -5245,27 +5258,25 @@ function App() {
   }, [currentPage, totalPages]);
   var activeHeaderCount = effectiveTabCounts[activeTab];
   var renderDeliveriesTable = function renderDeliveriesTable() {
-    var _effectiveTabCounts$a, _fetchedTabTotals$act, _fetchedTabTotals$act2, _quickFilters$find;
-    var lateCount = baseTabDeliveries.filter(function (d) {
-      return d.deadline.includes("-") || d.deadline === "Late";
-    }).length;
-    var cashCount = baseTabDeliveries.filter(function (d) {
-      return d.instructions.includes("Cash");
-    }).length;
-    var cardCount = baseTabDeliveries.filter(function (d) {
-      return d.instructions.includes("Card");
-    }).length;
-    var darkstoreCount = baseTabDeliveries.filter(function (d) {
-      return isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
-    }).length;
-    var restaurantCount = baseTabDeliveries.filter(function (d) {
-      var isDs = isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
-      return !isDs && (d.instructions.includes("Restaurants") || d.instructions.includes("Supermarket"));
-    }).length;
-    var splitCount = baseTabDeliveries.filter(function (d) {
-      return d.isSplit;
-    }).length;
-    var tabExactTotal = (_effectiveTabCounts$a = effectiveTabCounts[activeTab]) !== null && _effectiveTabCounts$a !== void 0 ? _effectiveTabCounts$a : baseTabDeliveries.length;
+    var _fetchedTabTotals$act, _fetchedTabTotals$act2, _quickFilters$find;
+    // v10.52: every chip counts what clicking it would list, given the other filters that
+    // are already on. A category chip is scoped by the active status; a status chip is
+    // scoped by the active category. With nothing selected both collapse to the whole tab,
+    // which is what they showed before.
+    var categoryFacetBase = baseTabDeliveries.filter(function (d) {
+      return matchesStatusFilter(d, activeStatusFilter);
+    });
+    var statusFacetBase = baseTabDeliveries.filter(function (d) {
+      return matchesCategoryFilter(d, activeQuickFilter) && matchesMartBranchFilter(d);
+    });
+    // The mart branch only narrows the Darkstores chip itself: clicking any other
+    // category chip clears the branch, so those counts must not be narrowed by it.
+    var categoryCount = function categoryCount(id) {
+      return categoryFacetBase.filter(function (d) {
+        return matchesCategoryFilter(d, id) && (id === "Darkstores" ? matchesMartBranchFilter(d) : true);
+      }).length;
+    };
+    var statusAllCount = statusFacetBase.length;
     var delayedWithRiderList = filteredDeliveries.filter(function (d) {
       return (d.deadline.includes("-") || d.deadline === "Late") && hasValidAssignedRider(d);
     });
@@ -5278,25 +5289,25 @@ function App() {
     });
     var quickFilters = [{
       id: "All",
-      label: "All (".concat(tabExactTotal, ")")
+      label: "All (".concat(categoryFacetBase.length, ")")
     }, {
       id: "Delayed",
-      label: "Delayed (".concat(lateCount, ")")
+      label: "Delayed (".concat(categoryCount("Delayed"), ")")
     }, {
       id: "Cash",
-      label: "Cash (".concat(cashCount, ")")
+      label: "Cash (".concat(categoryCount("Cash"), ")")
     }, {
       id: "Card",
-      label: "Card (".concat(cardCount, ")")
+      label: "Card (".concat(categoryCount("Card"), ")")
     }, {
       id: "Restaurants",
-      label: "Restaurants (".concat(restaurantCount, ")")
+      label: "Restaurants (".concat(categoryCount("Restaurants"), ")")
     }, {
       id: "Darkstores",
-      label: "Darkstores - Talabat Mart (".concat(darkstoreCount, ")")
+      label: "Darkstores - Talabat Mart (".concat(categoryCount("Darkstores"), ")")
     }, {
       id: "Split",
-      label: "Split Orders (".concat(splitCount, ")")
+      label: "Split Orders (".concat(categoryCount("Split"), ")")
     }];
 
     // Any quick filter, status filter, mart-branch pick, or search query narrows the
@@ -5405,7 +5416,7 @@ function App() {
         setCurrentPage(1);
       },
       className: "px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors ".concat(activeStatusFilter === "All" ? "bg-slate-900 text-white border-slate-900 shadow-sm" : "bg-white text-gray-700 border-gray-300 hover:bg-gray-100")
-    }, "All Statuses (", baseTabDeliveries.length, ")"), tabStatusSummary.orderedStatuses.map(function (stLabel) {
+    }, "All Statuses (", statusAllCount, ")"), tabStatusSummary.orderedStatuses.map(function (stLabel) {
       var stStyle = DELIVERY_STATUS_PILL_STYLES[stLabel] || {
         dot: "bg-slate-400",
         active: "bg-blue-600 text-white border-blue-600",
@@ -5544,7 +5555,7 @@ function App() {
         setCurrentPage(1);
       },
       className: "flex-shrink-0 px-2.5 py-1.5 rounded-full text-xs font-semibold border whitespace-nowrap ".concat(activeStatusFilter === "All" ? "bg-slate-900 text-white border-slate-900" : "bg-white text-gray-700 border-gray-300")
-    }, "All Statuses (", baseTabDeliveries.length, ")"), tabStatusSummary.orderedStatuses.map(function (stLabel) {
+    }, "All Statuses (", statusAllCount, ")"), tabStatusSummary.orderedStatuses.map(function (stLabel) {
       var stStyle = DELIVERY_STATUS_PILL_STYLES[stLabel] || {
         dot: "bg-slate-400",
         active: "bg-blue-600 text-white border-blue-600",
