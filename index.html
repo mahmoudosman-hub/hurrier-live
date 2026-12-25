@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.53 -->
+<!-- Hurrier Live Operations Dashboard v10.54 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.53</title>
+  <title>Hurrier Live Operations Dashboard v10.54</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,7 +38,7 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.53...
+      Loading Hurrier Live Operations Dashboard v10.54...
     </div>
   </div>
 
@@ -68,7 +68,7 @@ var _React = React,
   useMemo = _React.useMemo,
   useCallback = _React.useCallback,
   useRef = _React.useRef;
-var APP_VERSION = "10.53";
+var APP_VERSION = "10.54";
 var asyncClipboardAvailable = function asyncClipboardAvailable() {
   return typeof navigator !== "undefined" && !!navigator.clipboard && typeof navigator.clipboard.writeText === "function" && !!window.isSecureContext;
 };
@@ -2873,6 +2873,16 @@ function App() {
                   email: (currentUser === null || currentUser === void 0 ? void 0 : currentUser.email) || "",
                   employeeName: employeeName || (currentUser === null || currentUser === void 0 ? void 0 : currentUser.email) || "",
                   zoneIds: selectedZoneIds,
+                  // v10.54: the exact names this tab matches zones by, and the two
+                  // equivalences it applies, so the feeder can apply the SAME rule instead of
+                  // its own. One definition, owned here, and the two sides cannot drift.
+                  zoneNames: selectedZoneNames,
+                  zoneNameFlags: {
+                    manial: MANIAL_FAMILY_IDS.some(function (id) {
+                      return selectedZoneIds.map(Number).includes(id);
+                    }),
+                    tahrir: selectedZoneIds.map(Number).includes(10022) || selectedZoneIds.map(Number).includes(10163)
+                  },
                   activeTab: activeTab,
                   // v10.51: the feeder reads this to decide which bundle shape this tab can
                   // parse. It is sent by the same code that reads the bundle, so it is
@@ -2906,7 +2916,7 @@ function App() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [authState, isZoneSetupConfirmed, selectedZoneIds, sessionId, currentUser, employeeName, activeTab, dbFetch]);
+  }, [authState, isZoneSetupConfirmed, selectedZoneIds, selectedZoneNames, sessionId, currentUser, employeeName, activeTab, dbFetch]);
 
   // Fetch Session Bundle from Firebase (/session_bundles/{sessionId})
   var applyBundleToState = useCallback(function (bundle) {
@@ -7664,7 +7674,15 @@ function App() {
         looksRealToday: 0,
         noZoneToday: 0,
         idlessToday: 0,
-        foreignToday: 0
+        foreignToday: 0,
+        resolvesToMyZone: 0,
+        idMatchOnly: 0,
+        nameMatchOnly: 0,
+        nameNoMatch: 0,
+        nameAmbiguousCity: 0,
+        projectedKept: 0,
+        projectedDropped: 0,
+        splitLegsPulledIn: 0
       };
     };
     var totals = zeroCounts();
@@ -7680,6 +7698,13 @@ function App() {
         a: a
       };
     });
+    var sampleAudit = statusOrder.map(function (st) {
+      return zoneAudit ? zoneAudit[st] : null;
+    }).find(Boolean) || null;
+    var filterModeLabel = sampleAudit && sampleAudit.zoneFilterMode || "off";
+    var zoneNamesPublished = Boolean(sampleAudit && sampleAudit.zoneNamesPublished);
+    var zoneNameCount = Number(sampleAudit && sampleAudit.zoneNameCount || 0);
+    var zoneNameSource = sampleAudit && sampleAudit.zoneNameSource || "none";
     var firstStamp = statusOrder.map(function (st) {
       return zoneAudit ? zoneAudit[st] : null;
     }).filter(Boolean).map(function (a) {
@@ -7809,7 +7834,7 @@ function App() {
       style: headR
     }, "Arrived"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "In my zones"), /*#__PURE__*/React.createElement("th", {
+    }, "Resolves to my zone"), /*#__PURE__*/React.createElement("th", {
       style: headR
     }, "Kept today"), /*#__PURE__*/React.createElement("th", {
       style: headR
@@ -7834,7 +7859,7 @@ function App() {
         style: cellR
       }, num(a && a.arrived)), /*#__PURE__*/React.createElement("td", {
         style: cellR
-      }, num(a && a.mine)), /*#__PURE__*/React.createElement("td", {
+      }, num(a && a.resolvesToMyZone)), /*#__PURE__*/React.createElement("td", {
         style: cellR
       }, num(a && a.kept)), /*#__PURE__*/React.createElement("td", {
         style: cellR
@@ -7863,7 +7888,7 @@ function App() {
         fontWeight: 800,
         borderBottom: "none"
       })
-    }, totals.mine), /*#__PURE__*/React.createElement("td", {
+    }, totals.resolvesToMyZone), /*#__PURE__*/React.createElement("td", {
       style: Object.assign({}, cellR, {
         fontWeight: 800,
         borderBottom: "none"
@@ -7903,7 +7928,132 @@ function App() {
         fontSize: 10,
         color: "#64748b"
       }
-    }, "Arrived = orders the feeder fetched for that status in the last cycle. Kept today = what the current filter actually let through. Strict would drop = arrived minus in my zones. Look real = has a courier and a deadline that already passed."), /*#__PURE__*/React.createElement("div", {
+    }, "Arrived = orders the feeder fetched for that status in the last cycle. Kept today = what the current filter actually let through. Resolves to my zone = id match or name match under the new rule. Look real = has a courier and a deadline that already passed."), /*#__PURE__*/React.createElement("div", {
+      style: capStyle
+    }, "Dry run \u2014 name resolution (filter mode: ", filterModeLabel, ")"), /*#__PURE__*/React.createElement("table", {
+      style: tableStyle
+    }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+      style: headL
+    }, "Status"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Resolves"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "by id"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "by name"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Name no match"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Ambiguous city"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Projected kept"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Projected dropped"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Split legs pulled in"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref50) {
+      var st = _ref50.st,
+        a = _ref50.a;
+      return /*#__PURE__*/React.createElement("tr", {
+        key: st
+      }, /*#__PURE__*/React.createElement("td", {
+        style: cellL
+      }, st), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.resolvesToMyZone)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.idMatchOnly)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.nameMatchOnly)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.nameNoMatch)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.nameAmbiguousCity)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.projectedKept)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.projectedDropped)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.splitLegsPulledIn)));
+    }), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellL, {
+        borderBottom: "none"
+      })
+    }, "Total"), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.resolvesToMyZone), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.idMatchOnly), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.nameMatchOnly), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.nameNoMatch), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.nameAmbiguousCity), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.projectedKept), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.projectedDropped), /*#__PURE__*/React.createElement("td", {
+      style: Object.assign({}, cellR, {
+        fontWeight: 800,
+        borderBottom: "none"
+      })
+    }, totals.splitLegsPulledIn)))), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 10,
+        color: "#64748b"
+      }
+    }, "Zone names published by this tab: ", zoneNamesPublished ? "yes" : "no", " (", zoneNameCount, " names, from", " ", zoneNameSource, "). When it says no, the feeder keeps everything and never filters on names."), /*#__PURE__*/React.createElement("div", {
+      style: capStyle
+    }, "Fetch integrity"), /*#__PURE__*/React.createElement("table", {
+      style: tableStyle
+    }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+      style: headL
+    }, "Status"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Hurrier declared"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Pages fetched"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Page cap hit"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Integrity"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref51) {
+      var st = _ref51.st,
+        a = _ref51.a;
+      return /*#__PURE__*/React.createElement("tr", {
+        key: st
+      }, /*#__PURE__*/React.createElement("td", {
+        style: cellL
+      }, st), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.declaredTotal)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.pagesFetched)), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, a && a.hitPageCap ? "yes" : a ? "no" : "—"), /*#__PURE__*/React.createElement("td", {
+        style: cellR
+      }, num(a && a.dataIntegrity)));
+    }))), /*#__PURE__*/React.createElement("div", {
       style: capStyle
     }, "This tab \u2014 today, distinct orders"), /*#__PURE__*/React.createElement("table", {
       style: tableStyle
@@ -7919,9 +8069,9 @@ function App() {
       style: headR
     }, "Name only, no id"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "Other zones only"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref50) {
-      var st = _ref50.st,
-        a = _ref50.a;
+    }, "Other zones only"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref52) {
+      var st = _ref52.st,
+        a = _ref52.a;
       return /*#__PURE__*/React.createElement("tr", {
         key: st
       }, /*#__PURE__*/React.createElement("td", {
@@ -7994,10 +8144,10 @@ function App() {
       style: headR
     }, "Name only today"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "Other zones today"))), /*#__PURE__*/React.createElement("tbody", null, rollSessions.map(function (_ref51) {
-      var _ref52 = _slicedToArray(_ref51, 2),
-        sid = _ref52[0],
-        sess = _ref52[1];
+    }, "Other zones today"))), /*#__PURE__*/React.createElement("tbody", null, rollSessions.map(function (_ref53) {
+      var _ref54 = _slicedToArray(_ref53, 2),
+        sid = _ref54[0],
+        sess = _ref54[1];
       var t = zeroCounts();
       Object.values(sess && sess.statuses || {}).forEach(function (st) {
         Object.keys(t).forEach(function (k) {
