@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.57 -->
+<!-- Hurrier Live Operations Dashboard v10.58 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.57</title>
+  <title>Hurrier Live Operations Dashboard v10.58</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,7 +38,7 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.57...
+      Loading Hurrier Live Operations Dashboard v10.58...
     </div>
   </div>
 
@@ -68,7 +68,7 @@ var _React = React,
   useMemo = _React.useMemo,
   useCallback = _React.useCallback,
   useRef = _React.useRef;
-var APP_VERSION = "10.57";
+var APP_VERSION = "10.58";
 var asyncClipboardAvailable = function asyncClipboardAvailable() {
   return typeof navigator !== "undefined" && !!navigator.clipboard && typeof navigator.clipboard.writeText === "function" && !!window.isSecureContext;
 };
@@ -2792,6 +2792,18 @@ function App() {
     }
     return names;
   }, [selectedZoneIds, effectiveZonesCatalog]);
+
+  // v10.58: the names of the zones he actually selected, with nothing added. The list
+  // published as zoneNames can carry a synthetic "manial" entry, which is right for
+  // matching but cannot answer "is this order in one of MY zones".
+  var selectedZoneNamesExact = useMemo(function () {
+    var idSet = new Set(selectedZoneIds.map(Number));
+    return Array.from(new Set(effectiveZonesCatalog.filter(function (z) {
+      return idSet.has(Number(z.id));
+    }).map(function (z) {
+      return normalizeText(z.name).toLowerCase();
+    }).filter(Boolean)));
+  }, [selectedZoneIds, effectiveZonesCatalog]);
   var handleDeleteAllowedEmail = /*#__PURE__*/function () {
     var _handleDeleteAllowedEmail = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee1(item) {
       return _regenerator().w(function (_context10) {
@@ -2877,6 +2889,7 @@ function App() {
                   // equivalences it applies, so the feeder can apply the SAME rule instead of
                   // its own. One definition, owned here, and the two sides cannot drift.
                   zoneNames: selectedZoneNames,
+                  zoneNamesSelected: selectedZoneNamesExact,
                   zoneNameFlags: {
                     manial: MANIAL_FAMILY_IDS.some(function (id) {
                       return selectedZoneIds.map(Number).includes(id);
@@ -8034,6 +8047,124 @@ function App() {
         color: "#64748b"
       }
     }, "Zone names published by this tab: ", zoneNamesPublished ? "yes" : "no", " (", zoneNameCount, " names, from", " ", zoneNameSource, "). When it says no, the feeder keeps everything and never filters on names. From v10.56 the filter drops only an order that positively names a zone that is not yours: orders with no zone data are kept, and an order whose zone name exists in two cities is kept and counted under \"Ambiguous city (kept)\". \"No match, my courier\" counts the name-no-match orders whose rider is one of yours, so a zero there means those drops belong to other captains."), /*#__PURE__*/React.createElement("div", {
+      style: capStyle
+    }, "Zone names actually on the board"), /*#__PURE__*/React.createElement("table", {
+      style: tableStyle
+    }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+      style: headL
+    }, "Name the order carries"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Active"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Dispatched"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Queued"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Total"))), /*#__PURE__*/React.createElement("tbody", null, function () {
+      var names = new Set();
+      statusOrder.forEach(function (st) {
+        var a = zoneAudit && zoneAudit[st] || null;
+        var m = a && a.keptNameCounts || {};
+        Object.keys(m).forEach(function (k) {
+          return names.add(k);
+        });
+      });
+      var list = Array.from(names).sort();
+      var get = function get(st, k) {
+        var a = zoneAudit && zoneAudit[st] || null;
+        return Number((a && a.keptNameCounts || {})[k] || 0);
+      };
+      if (list.length === 0) {
+        return /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+          style: Object.assign({}, cellL, {
+            borderBottom: "none"
+          }),
+          colSpan: 5
+        }, "No zone names on the board yet."));
+      }
+      return list.map(function (k) {
+        return /*#__PURE__*/React.createElement("tr", {
+          key: k
+        }, /*#__PURE__*/React.createElement("td", {
+          style: cellL
+        }, k), /*#__PURE__*/React.createElement("td", {
+          style: cellR
+        }, num(get("Active", k))), /*#__PURE__*/React.createElement("td", {
+          style: cellR
+        }, num(get("Dispatched", k))), /*#__PURE__*/React.createElement("td", {
+          style: cellR
+        }, num(get("Queued", k))), /*#__PURE__*/React.createElement("td", {
+          style: cellR
+        }, num(get("Active", k) + get("Dispatched", k) + get("Queued", k))));
+      });
+    }())), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 11,
+        color: "#334155",
+        fontWeight: 700
+      }
+    }, "Kept outside your selected zones: ", num(zoneAudit && zoneAudit.Active && zoneAudit.Active.keptOutsideSelection || 0), " Active,", " ", num(zoneAudit && zoneAudit.Dispatched && zoneAudit.Dispatched.keptOutsideSelection || 0), " Dispatched,", " ", num(zoneAudit && zoneAudit.Queued && zoneAudit.Queued.keptOutsideSelection || 0), " Queued"), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 10,
+        color: "#64748b"
+      }
+    }, "Compared against the zone names you selected:", " ", (zoneAudit && zoneAudit.Active && zoneAudit.Active.selectedNames || []).join(", ") || "(none known)", " \u2014 read from ", zoneAudit && zoneAudit.Active && zoneAudit.Active.selectedNamesSource || "nothing", "."), /*#__PURE__*/React.createElement("div", {
+      style: capStyle
+    }, "Kept only by the family rule"), /*#__PURE__*/React.createElement("table", {
+      style: tableStyle
+    }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
+      style: headL
+    }, "Zone name on the order"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Active"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Dispatched"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Queued"), /*#__PURE__*/React.createElement("th", {
+      style: headR
+    }, "Total"))), /*#__PURE__*/React.createElement("tbody", null, function () {
+      var names = new Set();
+      statusOrder.forEach(function (st) {
+        var a = zoneAudit && zoneAudit[st] || null;
+        var m = a && a.familyOnlyNames || {};
+        Object.keys(m).forEach(function (k) {
+          return names.add(k);
+        });
+      });
+      var list = Array.from(names).sort();
+      if (list.length === 0) {
+        return /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+          style: Object.assign({}, cellL, {
+            borderBottom: "none"
+          }),
+          colSpan: 5
+        }, "Nothing. No order on this board is here only because of the family rule."));
+      }
+      var get = function get(st, k) {
+        var a = zoneAudit && zoneAudit[st] || null;
+        return Number((a && a.familyOnlyNames || {})[k] || 0);
+      };
+      return list.map(function (k) {
+        return /*#__PURE__*/React.createElement("tr", {
+          key: k
+        }, /*#__PURE__*/React.createElement("td", {
+          style: cellL
+        }, k), /*#__PURE__*/React.createElement("td", {
+          style: cellR
+        }, num(get("Active", k))), /*#__PURE__*/React.createElement("td", {
+          style: cellR
+        }, num(get("Dispatched", k))), /*#__PURE__*/React.createElement("td", {
+          style: cellR
+        }, num(get("Queued", k))), /*#__PURE__*/React.createElement("td", {
+          style: cellR
+        }, num(get("Active", k) + get("Dispatched", k) + get("Queued", k))));
+      });
+    }())), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 10,
+        color: "#64748b"
+      }
+    }, "These orders are on the board only because their zone name contains \"manial\" or starts with \"tahrir\". Exact matching would drop every one of them. Nothing here is filtered by this table; it counts what the family rule is adding, by the exact name the order carries."), /*#__PURE__*/React.createElement("div", {
       style: capStyle
     }, "Fetch integrity"), /*#__PURE__*/React.createElement("table", {
       style: tableStyle
