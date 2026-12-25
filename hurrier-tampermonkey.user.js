@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.49
-// @description  [v10.49] Bundle writes trimmed to what the dashboard reads: zoneStats filtered to each session's zones, one cycle timestamp instead of four, and the unread cycleStartedAt / declaredTotals / droppedByDelayCutoff / is_returning fields removed. No change to what the dashboard shows.
+// @version      10.50
+// @description  [v10.50] Fewer bytes, same board: a status array that has not changed since the last accepted write is not resent, Dispatched and Queued are published every third cycle instead of every cycle, and the on-demand fast lane polls every 1000ms instead of 120ms. No change to the bundle shape and no change to what the dashboard reads.
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.49";
+  const SCRIPT_VERSION = "10.50";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1260,6 +1260,15 @@
   const LOCAL_LOCK_FRESH_MS = 4000;
   const LOCAL_LOCK_STALLED_MS = 7000;
   const LOCAL_LOCK_HEARTBEAT_MS = 1200;
+  // v10.50 traffic controls (no effect on the bundle shape):
+  // - Dispatched and Queued are published every Nth cycle; Active every cycle.
+  // - A status array identical to the last accepted write is left out of the PATCH.
+  const FAST_ON_DEMAND_POLL_MS = 1000;
+  const SLOW_STATUS_WRITE_EVERY_N_CYCLES = 3;
+  // Safety belt for the skip above: every Nth cycle the array is sent whether or not it
+  // matches, so any drift between "what we think Firebase holds" and what it actually holds
+  // heals itself inside two minutes. Costs about 1.7 percent of the array traffic.
+  const FULL_ARRAY_RESYNC_EVERY_N_CYCLES = 60;
   let ownsLocalTabLock = true;
   let isCurrentLeader = true;
   let isRelayLeader = true;
@@ -1363,6 +1372,13 @@
 
   let isMainLoopRunning = false;
   let mainLoopStartedAt = 0;
+  // v10.50: cycles completed, used only to decide which cycles publish the slow statuses.
+  let completedCycleCount = 0;
+  // v10.50: the exact array JSON Firebase last accepted, per session+status. When the array
+  // for a status is byte-identical to this, the whole board is not resent — only the small
+  // liveness/count fields are. Keyed by sessionId|statusKey; cleared on a failed write so a
+  // rejected payload is never treated as published.
+  const lastAcceptedArrayJson = new Map();
 
   async function mainSyncLoop() {
     if (isMainLoopRunning) {
@@ -1620,20 +1636,38 @@
                 : Math.round(
                     res.serverTotal * (sessRecords.length / Math.max(1, res.records.length))
                   );
-            return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
+            // v10.50: if this session's array for this status is byte-identical to what
+            // Firebase already holds, leave tabRecords/<status> out of the PATCH entirely.
+            // The small fields below still go, so liveness, counts and integrity stay fresh;
+            // the board itself is only sent when it actually changed.
+            const arrayKey = `${sess.sessionId}|${statusKey}`;
+            const arrayJson = JSON.stringify(sessRecords);
+            const forceFullArray =
+              completedCycleCount > 0 &&
+              completedCycleCount % FULL_ARRAY_RESYNC_EVERY_N_CYCLES === 0;
+            const arrayUnchanged =
+              !forceFullArray && lastAcceptedArrayJson.get(arrayKey) === arrayJson;
+            const patchBody = {
               scriptVersion: SCRIPT_VERSION,
               updatedAt: cycleStamp,
               cycleDurationMs: lastCompletedCycleDurationMs,
-              [`tabRecords/${statusKey}`]: sessRecords,
               [`counts/${statusKey}`]: sessRecords.length,
               [`serverTotals/${statusKey}`]: sessTotal,
               [`fetchedTotals/${statusKey}`]: sessRecords.length,
               [`dataIntegrity/${statusKey}`]: res.dataIntegrity || "complete",
               activeViewers: activeViewersSummary
-            })
-              .then(() => true)
+            };
+            if (!arrayUnchanged) {
+              patchBody[`tabRecords/${statusKey}`] = sessRecords;
+            }
+            return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, patchBody)
+              .then(() => {
+                if (!arrayUnchanged) lastAcceptedArrayJson.set(arrayKey, arrayJson);
+                return true;
+              })
               .catch((err) => {
                 lastWriteError = err?.message || "ERR";
+                lastAcceptedArrayJson.delete(arrayKey);
                 return false;
               });
           })
@@ -1648,16 +1682,27 @@
       // caused the multi-minute STALE gaps). Each one is still written the instant it
       // resolves rather than waiting for the other two, so Active still tends to reach the
       // dashboard first on a typical cycle without penalizing total cycle time to get there.
+      // v10.50: Dispatched and Queued are fetched AND published every Nth cycle only.
+      // Fetching them every cycle and then choosing not to publish would burn the larger
+      // half of the cost for nothing, and the dashboard's freshness is the same either way:
+      // what it receives is a cycle-N snapshot on cycle N, whether or not the feeder also
+      // looked on cycles N-1 and N-2. Active is still every cycle, so the live board and the
+      // badge count are untouched.
+      const publishSlowStatuses = completedCycleCount % SLOW_STATUS_WRITE_EVERY_N_CYCLES === 0;
       const [activeRes, dispatchedRes, queuedRes] = await Promise.all([
         fetchAllPagesForDeliveryStatus("active", unionZoneIds).then((res) =>
           writeStatusSlice("Active", res).then(() => res)
         ),
-        fetchAllPagesForDeliveryStatus("dispatched", unionZoneIds).then((res) =>
-          writeStatusSlice("Dispatched", res).then(() => res)
-        ),
-        fetchAllPagesForDeliveryStatus("queued", unionZoneIds).then((res) =>
-          writeStatusSlice("Queued", res).then(() => res)
-        )
+        publishSlowStatuses
+          ? fetchAllPagesForDeliveryStatus("dispatched", unionZoneIds).then((res) =>
+              writeStatusSlice("Dispatched", res).then(() => res)
+            )
+          : Promise.resolve(null),
+        publishSlowStatuses
+          ? fetchAllPagesForDeliveryStatus("queued", unionZoneIds).then((res) =>
+              writeStatusSlice("Queued", res).then(() => res)
+            )
+          : Promise.resolve(null)
       ]);
 
       // 4) Couriers / zoneStats — lowest priority, and cached across cycles (see above)
@@ -1764,6 +1809,7 @@
       }
     } finally {
       isMainLoopRunning = false;
+      completedCycleCount += 1;
     }
   }
 
@@ -1778,7 +1824,11 @@
     if (ownsLocalTabLock) acquireLocalTabLock(true);
   }, LOCAL_LOCK_HEARTBEAT_MS);
 
-  // Dedicated 120ms Fast-Lane for On-Demand Order Details, Notes, Courier Profiles & Searches
+  // Dedicated on-demand lane for Order Details, Notes, Courier Profiles & Searches.
+  // v10.50: 1000ms rather than 120ms. Each tick is a full Firebase REST round trip
+  // carrying the ID token in the URL, so 120ms meant ~30,000 of them an hour whether or
+  // not anything was queued. A tap now waits at most ~1s for the feeder to pick it up,
+  // against a detail fetch that already takes longer than that.
   let isFastOnDemandRunning = false;
   setInterval(async () => {
     if (isFastOnDemandRunning || !ownsLocalTabLock || !readStoredAuthBridge()?.idToken) return;
@@ -1788,5 +1838,5 @@
     } catch {} finally {
       isFastOnDemandRunning = false;
     }
-  }, 120);
+  }, FAST_ON_DEMAND_POLL_MS);
 })();
