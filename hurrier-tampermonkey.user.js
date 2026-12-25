@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.51
-// @description  [v10.51] Per-record bundle for dashboards that ask for it: a tab running 10.51 or newer reports its version in the heartbeat and receives each order under its own key with a separate id list for order, so one changed order sends one order instead of the whole board. Every other tab keeps receiving the array exactly as in 10.50.
+// @version      10.53
+// @description  [v10.53] Zone audit only: publishes counts of what a strict zone filter would drop, per session and per status, and nothing else changes. Bundles, filtering and record shapes are exactly v10.51.
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.51";
+  const SCRIPT_VERSION = "10.53";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1392,6 +1392,124 @@
     });
   }
 
+  // v10.53: DIAGNOSTIC ONLY. Counts what a strict zone filter WOULD have dropped, so the
+  // decision to tighten filtering can be made on real numbers instead of on a guess.
+  // Nothing in this function changes which records go out; it only counts them.
+  function zoneAuditForRecords(records, zIds) {
+    const idSet = new Set((Array.isArray(zIds) ? zIds : []).map(Number).filter((n) => n > 0));
+    const a = {
+      arrived: 0,
+      mine: 0,
+      withZoneId: 0,
+      noZone: 0,
+      nameOnlySp: 0,
+      idlessOnly: 0,
+      foreignOnly: 0,
+      strictWouldDrop: 0,
+      droppedLooksReal: 0,
+      droppedSplit: 0
+    };
+    const lists = { dropped: [], real: [], noZone: [], idless: [], foreign: [] };
+    const rid = (rec) => String(rec?.id || rec?.order?.id || "").trim();
+    for (const rec of records) {
+      a.arrived += 1;
+      const order = rec?.order || {};
+      const sps = Array.isArray(rec?.starting_points)
+        ? rec.starting_points
+        : Array.isArray(order?.dropoff_address?.starting_points)
+        ? order.dropoff_address.starting_points
+        : Array.isArray(order?.drop_off_address?.starting_points)
+        ? order.drop_off_address.starting_points
+        : [];
+      const ids = [];
+      let anyIdless = false;
+      for (const sp of sps) {
+        if (sp && typeof sp === "object" && sp.id) ids.push(Number(sp.id));
+        else anyIdless = true;
+      }
+      if (sps.length === 0) {
+        a.noZone += 1;
+        if (rid(rec)) lists.noZone.push(rid(rec));
+      }
+      if (anyIdless) a.nameOnlySp += 1;
+      if (ids.length > 0) a.withZoneId += 1;
+      if (sps.length > 0 && ids.length === 0) {
+        a.idlessOnly += 1;
+        if (rid(rec)) lists.idless.push(rid(rec));
+      }
+      if (ids.some((id) => idSet.has(id))) {
+        a.mine += 1;
+        continue;
+      }
+      a.strictWouldDrop += 1;
+      if (rid(rec)) lists.dropped.push(rid(rec));
+      if (ids.length > 0) {
+        a.foreignOnly += 1;
+        if (rid(rec)) lists.foreign.push(rid(rec));
+      }
+      const courier = String(rec?.courier_name || rec?.courier_id || "").trim();
+      const hasCourier =
+        Boolean(courier) &&
+        courier !== "-" &&
+        courier !== "Assigning..." &&
+        courier !== "Pending Acceptance";
+      const mins = minutesUntilDeadline(rec);
+      const alreadyLate = Number.isFinite(mins) && mins < 0;
+      if (hasCourier && alreadyLate) {
+        a.droppedLooksReal += 1;
+        if (rid(rec)) lists.real.push(rid(rec));
+      }
+      const isSplit =
+        rec?.is_primary === false ||
+        (Array.isArray(order?.tags) && order.tags.includes("split_order"));
+      if (isSplit) a.droppedSplit += 1;
+    }
+    return { counts: a, lists };
+  }
+
+  // v10.53: distinct-order totals for the current day, so a day of cycles cannot inflate the
+  // number by counting the same order every 2 seconds. Reset when the local date changes.
+  const ZONE_AUDIT_DAY_CAP = 20000;
+  let zoneAuditDay = { dayKey: "", byKey: new Map() };
+  function zoneAuditDayKey() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+      d.getDate()
+    ).padStart(2, "0")}`;
+  }
+  function mergeZoneAuditDay(sessionId, statusKey, lists) {
+    const key = zoneAuditDayKey();
+    if (zoneAuditDay.dayKey !== key) zoneAuditDay = { dayKey: key, byKey: new Map() };
+    const mapKey = `${sessionId}|${statusKey}`;
+    let entry = zoneAuditDay.byKey.get(mapKey);
+    if (!entry) {
+      entry = { dropped: new Set(), real: new Set(), noZone: new Set(), idless: new Set(), foreign: new Set(), capped: false };
+      zoneAuditDay.byKey.set(mapKey, entry);
+    }
+    for (const field of ["dropped", "real", "noZone", "idless", "foreign"]) {
+      const set = entry[field];
+      for (const id of lists[field] || []) {
+        if (set.size >= ZONE_AUDIT_DAY_CAP) {
+          entry.capped = true;
+          break;
+        }
+        set.add(id);
+      }
+    }
+    return {
+      dayKey: zoneAuditDay.dayKey,
+      droppedToday: entry.dropped.size,
+      looksRealToday: entry.real.size,
+      noZoneToday: entry.noZone.size,
+      idlessToday: entry.idless.size,
+      foreignToday: entry.foreign.size,
+      dayCapped: entry.capped
+    };
+  }
+
+  // Latest audit per session+status, used to publish one rollup the dashboard can read.
+  const zoneAuditLatest = new Map();
+
   let isMainLoopRunning = false;
   let mainLoopStartedAt = 0;
   // v10.50: cycles completed, used only to decide which cycles publish the slow statuses.
@@ -1651,6 +1769,21 @@
           targetSessions.map(async (sess) => {
             const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
             const sessRecords = compact.filter((r) => filterRecordByZones(r, zIds));
+            // v10.53 diagnostic: counts only, computed on the same list, before anything is
+            // written. `kept` is what the current permissive filter actually let through.
+            const auditRun = zoneAuditForRecords(compact, zIds);
+            const audit = auditRun.counts;
+            audit.kept = sessRecords.length;
+            audit.at = cycleStamp;
+            Object.assign(audit, mergeZoneAuditDay(sess.sessionId, statusKey, auditRun.lists));
+            zoneAuditLatest.set(`${sess.sessionId}|${statusKey}`, {
+              sessionId: sess.sessionId,
+              email: sess.email || "",
+              employeeName: sess.employeeName || "",
+              zoneCount: zIds.length,
+              status: statusKey,
+              ...audit
+            });
             // When we trust our own walk (dataIntegrity "complete"), this session's own
             // fetched count IS its true total — no need to touch the union-wide number at
             // all. When we don't (capped/fetch_error), the union total is all we have, so
@@ -1673,6 +1806,7 @@
               [`serverTotals/${statusKey}`]: sessTotal,
               [`fetchedTotals/${statusKey}`]: sessRecords.length,
               [`dataIntegrity/${statusKey}`]: res.dataIntegrity || "complete",
+              [`zoneAudit/${statusKey}`]: audit,
               activeViewers: activeViewersSummary
             };
             const commit = (state) =>
@@ -1895,6 +2029,78 @@
             });
         })
       );
+      // v10.53 diagnostic rollup: one shared node the dashboard can read on demand, so the
+      // relay leader can see every session it serves, not just its own. Written by the relay
+      // leader only, once per cycle, and pruned of sessions that stopped writing.
+      if (isRelayLeader) {
+        const nowMs = Date.now();
+        for (const [k, v] of Array.from(zoneAuditLatest.entries())) {
+          if (!v || nowMs - Number(v.at || 0) > 15 * 60 * 1000) zoneAuditLatest.delete(k);
+        }
+        const rows = Array.from(zoneAuditLatest.values());
+        if (rows.length > 0) {
+          const sessionsOut = {};
+          const totals = {
+            arrived: 0,
+            mine: 0,
+            kept: 0,
+            noZone: 0,
+            nameOnlySp: 0,
+            idlessOnly: 0,
+            foreignOnly: 0,
+            strictWouldDrop: 0,
+            droppedLooksReal: 0,
+            droppedSplit: 0,
+            droppedToday: 0,
+            looksRealToday: 0,
+            noZoneToday: 0,
+            idlessToday: 0,
+            foreignToday: 0
+          };
+          for (const r of rows) {
+            if (!sessionsOut[r.sessionId]) {
+              sessionsOut[r.sessionId] = {
+                email: r.email,
+                employeeName: r.employeeName,
+                zoneCount: r.zoneCount,
+                statuses: {}
+              };
+            }
+            const bucket = sessionsOut[r.sessionId].statuses[r.status] || {
+              arrived: 0,
+              mine: 0,
+              kept: 0,
+              noZone: 0,
+              nameOnlySp: 0,
+              idlessOnly: 0,
+              foreignOnly: 0,
+              strictWouldDrop: 0,
+              droppedLooksReal: 0,
+              droppedSplit: 0,
+              droppedToday: 0,
+              looksRealToday: 0,
+              noZoneToday: 0,
+              idlessToday: 0,
+              foreignToday: 0
+            };
+            for (const k of Object.keys(bucket)) {
+              bucket[k] += Number(r[k] || 0);
+              totals[k] += Number(r[k] || 0);
+            }
+            sessionsOut[r.sessionId].statuses[r.status] = bucket;
+          }
+          firebaseReq("PUT", "/config/zone_audit_rollup", {
+            at: cycleStamp,
+            scriptVersion: SCRIPT_VERSION,
+            cycle: completedCycleCount,
+            dayKey: zoneAuditDayKey(),
+            feederId: FEEDER_ID,
+            sessions: sessionsOut,
+            total: totals
+          }).catch(() => {});
+        }
+      }
+
       const courierOkCount = courierWriteResults.filter(Boolean).length;
       writeOkCount = Math.max(writeOkCount, courierOkCount);
       touchHeartbeat(courierOkCount);
