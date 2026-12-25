@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.45 -->
+<!-- Hurrier Live Operations Dashboard v10.46 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.45</title>
+  <title>Hurrier Live Operations Dashboard v10.46</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -39,14 +39,34 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.45...
+      Loading Hurrier Live Operations Dashboard v10.46...
     </div>
   </div>
 
   <script type="text/babel">
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.45";
+    const APP_VERSION = "10.46";
+
+    const asyncClipboardAvailable = () =>
+      typeof navigator !== "undefined" &&
+      !!navigator.clipboard &&
+      typeof navigator.clipboard.writeText === "function" &&
+      !!window.isSecureContext;
+
+    // A courier phone lookup can poll for up to ~6s, and the copy button has to write to the
+    // clipboard while the tap still counts as a user gesture: Chrome drops that gesture after
+    // ~5s, and document.execCommand("copy") then returns false without copying anything
+    // (verified in Chrome: gesture gone at 5.2s -> execCommand false, no copy event,
+    // clipboard unchanged). The async clipboard API does not need the gesture, so when it is
+    // available the button can wait for the phone numbers; when it is not, it stays well
+    // inside 5s and copies what it already has.
+    const phoneLookupBudgetMs = () => (asyncClipboardAvailable() ? 6000 : 2000);
+    const withinLookupBudget = (promise) =>
+      Promise.race([
+        Promise.resolve(promise).catch(() => null),
+        new Promise((resolve) => setTimeout(() => resolve(null), phoneLookupBudgetMs()))
+      ]);
     const FIREBASE_DB_URL = "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
     const FIREBASE_PROJECT_ID = "hurrier-live";
     const FIREBASE_AUTH_DOMAIN = "hurrier-live.firebaseapp.com";
@@ -1701,6 +1721,12 @@
       const [selectedOrderUids, setSelectedOrderUids] = useState(() => new Set());
       const [copyingFollowupState, setCopyingFollowupState] = useState("");
       const [copiedText, setCopiedText] = useState("");
+      // Set when a copy is refused by the browser, so the text can still be copied by hand.
+      const [copyFailure, setCopyFailure] = useState(null);
+      const copyFailureRef = useRef(null);
+      // Couriers whose phone number has already been requested, so ticking several orders
+      // does not fire the same lookup over and over.
+      const phonePrefetchRef = useRef(new Set());
 
       const [riderSearchReq, setRiderSearchReq] = useState(null);
       const [riderSearchResults, setRiderSearchResults] = useState([]);
@@ -2523,29 +2549,109 @@
         [dbFetch]
       );
 
-      // Clipboard helper (safe inside iframes)
-      const copyToClipboard = useCallback((key, text) => {
-        const str = String(text || "");
-        if (!str) return;
+      // Clipboard helper. Two paths, because neither one covers phones and desktops:
+      //   1. navigator.clipboard.writeText - needs a secure page and a focused document,
+      //      but does NOT need a live user gesture, so it still works after the phone
+      //      lookups above.
+      //   2. execCommand("copy") on a throwaway textarea - for browsers without the async
+      //      API or where it was refused. This one only works while the tap's gesture is
+      //      still live, so callers copy as early as they can.
+      // A copy that fails both ways is reported to the person instead of being swallowed.
+      const legacyCopyText = (str) => {
+        let ta = null;
         try {
-          const ta = document.createElement("textarea");
+          ta = document.createElement("textarea");
           ta.value = str;
-          ta.style.position = "fixed";
-          ta.style.opacity = "0";
+          ta.setAttribute("readonly", "");
+          ta.style.cssText =
+            "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;outline:none;box-shadow:none;background:transparent;opacity:0;";
           document.body.appendChild(ta);
+          ta.focus();
           ta.select();
-          document.execCommand("copy");
-          document.body.removeChild(ta);
+          // iOS ignores select() on some fields; setSelectionRange is what actually works.
+          if (typeof ta.setSelectionRange === "function") ta.setSelectionRange(0, str.length);
+          return document.execCommand("copy");
+        } catch (e) {
+          return false;
+        } finally {
+          if (ta && ta.parentNode) ta.parentNode.removeChild(ta);
+        }
+      };
+
+      const copyToClipboard = useCallback(async (key, text) => {
+        const str = String(text || "");
+        if (!str) return false;
+        let ok = false;
+        if (asyncClipboardAvailable()) {
+          try {
+            await navigator.clipboard.writeText(str);
+            ok = true;
+          } catch (e) {
+            ok = false;
+          }
+        }
+        if (!ok) ok = legacyCopyText(str);
+        if (ok) {
+          setCopyFailure(null);
           setCopiedText(key);
           setTimeout(() => setCopiedText((prev) => (prev === key ? "" : prev)), 2000);
-        } catch {}
+        } else {
+          // Never fail silently: hand the text over so it can still be copied by hand.
+          setCopyFailure({ text: str, at: Date.now() });
+        }
+        return ok;
       }, []);
+
+      // The phone number for a delivery's rider, taken only from data the dashboard already
+      // holds: the same courier list the Active Riders tab renders (the feeder writes
+      // phone_number on every courier record, and bundle.couriers feeds both that tab and
+      // knownCouriersMeta). No network, so the copy never has to wait for it. Empty string
+      // when this row's rider is not in that list.
+      const phoneFromKnownCouriers = useCallback(
+        (item) => {
+          if (!item) return "";
+          const byId = knownCouriersMeta[item.courierId]?.phone;
+          if (byId) return byId;
+          const name = normalizeText(item.courier || "").toLowerCase();
+          if (!name || name === "-" || name === "assigning..." || name === "pending acceptance") {
+            return "";
+          }
+          const fromMeta = Object.values(knownCouriersMeta).find(
+            (m) => m?.phone && normalizeText(m.name || "").toLowerCase() === name
+          );
+          if (fromMeta) return fromMeta.phone;
+          const fromList = activeCouriersList.find(
+            (c) => normalizeText(c.name || c.courier_name || "").toLowerCase() === name
+          );
+          return normalizeText(fromList?.phone_number || "");
+        },
+        [knownCouriersMeta, activeCouriersList]
+      );
 
       const hasValidAssignedRider = useCallback((item) => {
         if (!item) return false;
         const c = String(item.courier || "").trim();
         return Boolean(c && c !== "-" && c !== "Assigning..." && c !== "Pending Acceptance");
       }, []);
+
+      // Warm the phone cache as soon as an order is ticked, so the copy button can write to
+      // the clipboard synchronously inside the tap on browsers that only allow a copy while
+      // the gesture is live. Purely an optimisation: a miss just means the button waits
+      // (bounded) at click time.
+      useEffect(() => {
+        if (!selectedOrderUids || selectedOrderUids.size === 0) return;
+        const timer = setTimeout(() => {
+          deliveries.forEach((d) => {
+            if (!selectedOrderUids.has(d.uid)) return;
+            const cid = String(d.courierId || "").trim();
+            if (!cid || phoneFromKnownCouriers(d)) return;
+            if (phonePrefetchRef.current.has(cid)) return;
+            phonePrefetchRef.current.add(cid);
+            fetchCourierDetailsOnDemand(cid, d.courier, false);
+          });
+        }, 400);
+        return () => clearTimeout(timer);
+      }, [selectedOrderUids, deliveries, phoneFromKnownCouriers, fetchCourierDetailsOnDemand]);
 
       const toggleOrderSelection = useCallback((e, item) => {
         if (e) e.stopPropagation();
@@ -2617,18 +2723,20 @@
           if (e) e.stopPropagation();
           if (!hasValidAssignedRider(item)) return;
           setCopyingFollowupState(`single:${item.uid}`);
-          let phone = knownCouriersMeta[item.courierId]?.phone || "";
+          let phone = phoneFromKnownCouriers(item);
           if (!phone && item.courierId) {
-            const fetched = await fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
+            const fetched = await withinLookupBudget(
+              fetchCourierDetailsOnDemand(item.courierId, item.courier, false)
+            );
             const cObj = unwrapCourierRecord(fetched);
             phone = normalizeText(
               fetched?.normalized?.phone || cObj.phone_number || cObj.mobile || cObj.phone || ""
             );
           }
-          copyToClipboard(`followup:${item.uid}`, formatFollowupBlock(item, phone));
+          await copyToClipboard(`followup:${item.uid}`, formatFollowupBlock(item, phone));
           setCopyingFollowupState("");
         },
-        [hasValidAssignedRider, knownCouriersMeta, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]
+        [hasValidAssignedRider, phoneFromKnownCouriers, knownCouriersMeta, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]
       );
 
       const handleCopyBulkFollowup = useCallback(
@@ -2640,24 +2748,33 @@
           // orders with uncached couriers meant up to N separate ~6s round trips stacked
           // back to back (a few minutes for a handful of orders). The feeder's request
           // queue now gives each courier its own slot, so they resolve together instead.
-          const blocks = await Promise.all(
-            itemsList.map(async (item) => {
-              let phone = knownCouriersMeta[item.courierId]?.phone || "";
-              if (!phone && item.courierId) {
-                const fetched = await fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
-                const cObj = unwrapCourierRecord(fetched);
-                phone = normalizeText(
-                  fetched?.normalized?.phone || cObj.phone_number || cObj.mobile || cObj.phone || ""
-                );
-              }
-              return formatFollowupBlock(item, phone);
-            })
+          // The clipboard write waits only as long as phoneLookupBudgetMs() allows: past
+          // that the tap's gesture is gone and the copy silently fails, so a phone that is
+          // not back in time just prints as "غير مسجل", as it already does when unknown.
+          const phoneByUid = {};
+          await withinLookupBudget(
+            Promise.all(
+              itemsList.map(async (item) => {
+                let phone = phoneFromKnownCouriers(item);
+                if (!phone && item.courierId) {
+                  const fetched = await fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
+                  const cObj = unwrapCourierRecord(fetched);
+                  phone = normalizeText(
+                    fetched?.normalized?.phone || cObj.phone_number || cObj.mobile || cObj.phone || ""
+                  );
+                }
+                if (phone) phoneByUid[item.uid] = phone;
+              })
+            )
           );
-          copyToClipboard(`bulk:${mode}`, blocks.join("\n\n--------------------\n\n"));
-          setCopyingFollowupState(`done:${mode}:${itemsList.length}`);
-          setTimeout(() => setCopyingFollowupState(""), 2500);
+          const blocks = itemsList.map((item) =>
+            formatFollowupBlock(item, phoneByUid[item.uid] || phoneFromKnownCouriers(item))
+          );
+          const copied = await copyToClipboard(`bulk:${mode}`, blocks.join("\n\n--------------------\n\n"));
+          setCopyingFollowupState(copied ? `done:${mode}:${itemsList.length}` : "");
+          if (copied) setTimeout(() => setCopyingFollowupState(""), 2500);
         },
-        [knownCouriersMeta, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]
+        [knownCouriersMeta, phoneFromKnownCouriers, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]
       );
 
       // Completed Orders (tab, 2h sweep, and this search shortcut) was removed per Mahmoud's
@@ -7509,6 +7626,68 @@
                   >
                     Close
                   </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {copyFailure && (
+            <div
+              className="fixed inset-0 bg-black/50 z-[90] flex items-end sm:items-center justify-center p-4"
+              onClick={() => setCopyFailure(null)}
+            >
+              <div
+                className="bg-white rounded-2xl w-full max-w-lg shadow-2xl border border-gray-200 overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-5 py-3 bg-red-600 text-white flex items-center justify-between">
+                  <h3 className="text-sm font-bold">⚠️ لم يتم النسخ تلقائيًا</h3>
+                  <button
+                    type="button"
+                    onClick={() => setCopyFailure(null)}
+                    className="text-white/90 hover:text-white text-lg font-bold leading-none"
+                    aria-label="إغلاق"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div className="p-4 space-y-3" dir="rtl">
+                  <p className="text-xs text-gray-700 leading-relaxed">
+                    المتصفح رفض النسخ التلقائي. النص جاهز في المربع تحت، اضغط عليه ثم «تحديد الكل»
+                    ثم «نسخ» من قائمة التحديد.
+                  </p>
+                  <textarea
+                    readOnly
+                    dir="auto"
+                    ref={copyFailureRef}
+                    value={copyFailure.text}
+                    onFocus={(e) => e.target.select()}
+                    className="w-full h-48 p-3 text-xs font-mono bg-gray-50 border border-gray-300 rounded-lg resize-none"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const el = copyFailureRef.current;
+                        if (!el) return;
+                        el.focus();
+                        el.select();
+                        if (typeof el.setSelectionRange === "function") {
+                          el.setSelectionRange(0, el.value.length);
+                        }
+                      }}
+                      className="flex-1 py-2 rounded-lg bg-slate-900 text-white text-xs font-bold"
+                    >
+                      تحديد الكل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCopyFailure(null)}
+                      className="px-4 py-2 rounded-lg border border-gray-300 bg-white text-xs font-bold text-gray-700"
+                    >
+                      إغلاق
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
