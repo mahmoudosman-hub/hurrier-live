@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.54
-// @description  [v10.54] Zone name resolution, shipped switched off. Hurrier sends each order's zone as a name with no id, so the feeder now resolves that name against the zone list each dashboard publishes, counts what it would keep and drop, and filters only when config/zoneFilterMode says so. Default off: bundles are exactly v10.53.
+// @version      10.55
+// @description  [v10.55] Zone name resolution ON by default: an order whose zone does not resolve to one of a session's own zones is no longer published to that session, and both legs of a split order stay together. config/zoneFilterMode still overrides it ("off" restores v10.53 behaviour). Sessions whose zone names cannot all be resolved are left untouched.
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.54";
+  const SCRIPT_VERSION = "10.55";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1393,7 +1393,7 @@
   //
   // Nothing here filters unless config/zoneFilterMode says resolve or order.
   // ---------------------------------------------------------------------------------------
-  let zoneFilterMode = "off";
+  let zoneFilterMode = "order";
   const ZONE_FILTER_MODES = ["off", "resolve", "order"];
 
   function stripSpSuffix(v) {
@@ -1468,6 +1468,15 @@
         if (ck) myNameCities.get(nk).add(ck);
       }
     }
+    // Does the catalog name EVERY zone this session has? A partial list would silently
+    // drop the zones it does not know, so it is only trusted when it is complete.
+    const catalogNamedIds = new Set(
+      catalog
+        .filter((z) => zoneNameKey(z?.name))
+        .map((z) => Number(z?.id))
+        .filter((n) => n > 0)
+    );
+    const catalogComplete = ids.every((id) => catalogNamedIds.has(id));
     let names = publishedNames;
     let source = publishedNames.length > 0 ? "session" : "none";
     if (names.length === 0) {
@@ -1478,10 +1487,10 @@
           if (nk && !fromCatalog.includes(nk)) fromCatalog.push(nk);
         }
       }
-      names = fromCatalog;
-      source = fromCatalog.length > 0 ? "catalog" : "none";
+      names = catalogComplete ? fromCatalog : [];
+      source = names.length > 0 ? "catalog" : "none";
     }
-    return { idSet, names, flags, nameCities, myNameCities, source };
+    return { idSet, names, flags, nameCities, myNameCities, source, catalogComplete };
   }
 
   // One place decides whether a record belongs to a session. The dry-run counters and the
@@ -2162,9 +2171,9 @@
         )
           .trim()
           .toLowerCase();
-        zoneFilterMode = ZONE_FILTER_MODES.includes(wanted) ? wanted : "off";
+        zoneFilterMode = ZONE_FILTER_MODES.includes(wanted) ? wanted : "order";
       } catch {
-        zoneFilterMode = "off";
+        zoneFilterMode = "order";
       }
 
       const publishSlowStatuses = completedCycleCount % SLOW_STATUS_WRITE_EVERY_N_CYCLES === 0;
