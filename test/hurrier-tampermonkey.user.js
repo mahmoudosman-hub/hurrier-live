@@ -1,0 +1,2175 @@
+// ==UserScript==
+// @name         Hurrier Live Sync
+// @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
+// @version      10.53
+// @description  [v10.53] Zone audit only: publishes counts of what a strict zone filter would drop, per session and per status, and nothing else changes. Bundles, filtering and record shapes are exactly v10.51.
+// @author       Mahmoud Mohammed
+// @match        https://eg.me.logisticsbackoffice.com/*
+// @match        https://*.logisticsbackoffice.com/*
+// @match        https://mahmoudosman-hub.github.io/hurrier-live/*
+// @grant        GM_xmlhttpRequest
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_openInTab
+// @connect      hurrier-live-default-rtdb.europe-west1.firebasedatabase.app
+// @connect      securetoken.googleapis.com
+// @connect      raw.githubusercontent.com
+// @connect      eg.me.logisticsbackoffice.com
+// @run-at       document-idle
+// @noframes
+// ==/UserScript==
+
+(function () {
+  "use strict";
+
+  // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
+  if (window.top !== window.self) return;
+
+  const SCRIPT_VERSION = "10.53";
+  const GITHUB_SCRIPT_RAW_URL =
+    "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
+  const FIREBASE_DB_URL =
+    "https://hurrier-live-default-rtdb.europe-west1.firebasedatabase.app";
+  const AUTH_BRIDGE_STORAGE_KEY = "hurrier_fb_bridge_auth";
+  const GM_AUTH_BRIDGE_KEY = "hurrier_gm_fb_auth_v1";
+
+  const IS_DASHBOARD_HOST =
+    location.hostname.includes("mahmoudosman-hub.github.io") ||
+    location.pathname.includes("/hurrier-live");
+  const IS_HURRIER_HOST = location.hostname.includes("logisticsbackoffice.com");
+
+  // ============================================================================
+  // 1) DASHBOARD -> HURRIER AUTH BRIDGE SYNC
+  // ============================================================================
+  function syncAuthBridgeFromDashboardPage() {
+    if (!IS_DASHBOARD_HOST) return;
+    try {
+      const raw = window.localStorage.getItem(AUTH_BRIDGE_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.idToken && typeof GM_setValue === "function") {
+        GM_setValue(GM_AUTH_BRIDGE_KEY, parsed);
+      }
+    } catch {}
+  }
+
+  if (IS_DASHBOARD_HOST) {
+    syncAuthBridgeFromDashboardPage();
+    setInterval(syncAuthBridgeFromDashboardPage, 4000);
+    window.addEventListener("storage", (e) => {
+      if (e.key === AUTH_BRIDGE_STORAGE_KEY) syncAuthBridgeFromDashboardPage();
+    });
+    return;
+  }
+
+  if (!IS_HURRIER_HOST) return;
+
+  // ============================================================================
+  // 2) FLOATING STATUS & AUTO-UPDATE BADGE UI
+  // ============================================================================
+  let badgeEl = null;
+  let updateAvailableVersion = "";
+
+  function ensureBadge() {
+    if (badgeEl && document.body && document.body.contains(badgeEl)) return badgeEl;
+    if (!document.body) return null;
+    badgeEl = document.createElement("div");
+    badgeEl.id = "hurrier-live-sync-badge";
+    Object.assign(badgeEl.style, {
+      position: "fixed",
+      bottom: "14px",
+      right: "16px",
+      zIndex: "2147483647",
+      padding: "7px 14px",
+      borderRadius: "9999px",
+      backgroundColor: "#15803d",
+      color: "#ffffff",
+      fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+      fontSize: "12px",
+      fontWeight: "700",
+      boxShadow: "0 6px 18px rgba(0,0,0,0.22)",
+      cursor: "pointer",
+      userSelect: "none",
+      transition: "all 0.2s ease",
+      letterSpacing: "0.01em"
+    });
+    badgeEl.textContent = `v${SCRIPT_VERSION} • Initializing...`;
+    badgeEl.addEventListener("click", () => {
+      if (updateAvailableVersion) {
+        if (typeof GM_openInTab === "function") {
+          GM_openInTab(GITHUB_SCRIPT_RAW_URL, { active: true });
+        } else {
+          window.open(GITHUB_SCRIPT_RAW_URL, "_blank");
+        }
+      } else {
+        window.open("https://mahmoudosman-hub.github.io/hurrier-live/", "_blank");
+      }
+    });
+    document.body.appendChild(badgeEl);
+    return badgeEl;
+  }
+
+  function setBadge(bgColor, text) {
+    const el = ensureBadge();
+    if (!el) return;
+    if (updateAvailableVersion) {
+      el.style.backgroundColor = "#1d4ed8";
+      el.textContent = `⬆ Update v${updateAvailableVersion} Ready (Click to Update)`;
+      return;
+    }
+    el.style.backgroundColor = bgColor;
+    el.textContent = text;
+  }
+
+  // v10.51: does this session's dashboard build understand the keyed bundle shape?
+  // Missing, empty or unparseable version means no — an unknown tab always gets the array.
+  function supportsKeyedShape(sess) {
+    const raw = String((sess && sess.dashVersion) || "").trim();
+    if (!raw) return false;
+    const have = raw.split(".").map((n) => parseInt(n, 10) || 0);
+    const need = KEYED_SHAPE_MIN_DASH_VERSION.split(".").map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(have.length, need.length);
+    for (let i = 0; i < len; i++) {
+      const a = have[i] || 0;
+      const b = need[i] || 0;
+      if (a !== b) return a > b;
+    }
+    return true;
+  }
+
+  function compareVersions(a, b) {
+    const pa = String(a || "0")
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || "0")
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0);
+    const len = Math.max(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      const na = pa[i] || 0;
+      const nb = pb[i] || 0;
+      if (na > nb) return 1;
+      if (na < nb) return -1;
+    }
+    return 0;
+  }
+
+  function checkGitHubForScriptUpdates() {
+    if (typeof GM_xmlhttpRequest !== "function") return;
+    GM_xmlhttpRequest({
+      method: "GET",
+      url: `${GITHUB_SCRIPT_RAW_URL}?t=${Date.now()}`,
+      onload: (res) => {
+        if (res.status >= 200 && res.status < 300 && res.responseText) {
+          const m = /@version\s+([0-9]+(?:\.[0-9]+)*)/.exec(res.responseText);
+          if (m && m[1] && compareVersions(m[1], SCRIPT_VERSION) > 0) {
+            updateAvailableVersion = m[1];
+            setBadge("#1d4ed8", `⬆ Update v${m[1]} Ready (Click to Update)`);
+          }
+        }
+      }
+    });
+  }
+
+  setTimeout(checkGitHubForScriptUpdates, 4000);
+  setInterval(checkGitHubForScriptUpdates, 90000);
+
+  // ============================================================================
+  // 3) FIREBASE AUTH TOKEN BRIDGE & GM_xmlhttpRequest CLIENT
+  // ============================================================================
+  function readStoredAuthBridge() {
+    try {
+      if (typeof GM_getValue === "function") {
+        const gmVal = GM_getValue(GM_AUTH_BRIDGE_KEY, null);
+        if (gmVal && gmVal.idToken) return gmVal;
+      }
+    } catch {}
+    try {
+      const lsRaw = window.localStorage.getItem(AUTH_BRIDGE_STORAGE_KEY);
+      if (lsRaw) {
+        const parsed = JSON.parse(lsRaw);
+        if (parsed && parsed.idToken) return parsed;
+      }
+    } catch {}
+    return null;
+  }
+
+  function writeStoredAuthBridge(obj) {
+    try {
+      if (typeof GM_setValue === "function") {
+        GM_setValue(GM_AUTH_BRIDGE_KEY, obj);
+      }
+    } catch {}
+    try {
+      window.localStorage.setItem(AUTH_BRIDGE_STORAGE_KEY, JSON.stringify(obj));
+    } catch {}
+  }
+
+  function getBridgedLeaderEmail() {
+    const b = readStoredAuthBridge();
+    return b?.email || "";
+  }
+
+  function gmHttpRequest(method, url, headers = {}, body = undefined, timeoutMs = 25000) {
+    if (typeof GM_xmlhttpRequest !== "function") {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      return fetch(url, {
+        method,
+        headers,
+        body,
+        signal: ctrl.signal
+      })
+        .then(async (res) => ({
+          status: res.status,
+          ok: res.ok,
+          responseText: await res.text()
+        }))
+        .finally(() => clearTimeout(timer));
+    }
+
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method,
+        url,
+        headers,
+        data: body,
+        timeout: timeoutMs,
+        onload: (res) =>
+          resolve({
+            status: Number(res.status || 0),
+            ok: res.status >= 200 && res.status < 300,
+            responseText: res.responseText || ""
+          }),
+        onerror: () => reject(new Error("GM_NET_ERR")),
+        ontimeout: () => reject(new Error("GM_TIMEOUT"))
+      });
+    });
+  }
+
+  async function refreshFirebaseIdToken(bridge) {
+    if (!bridge?.refreshToken || !bridge?.apiKey) return bridge?.idToken || "";
+    try {
+      const res = await gmHttpRequest(
+        "POST",
+        `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(bridge.apiKey)}`,
+        { "Content-Type": "application/x-www-form-urlencoded" },
+        `grant_type=refresh_token&refresh_token=${encodeURIComponent(bridge.refreshToken)}`,
+        15000
+      );
+      if (!res.ok || !res.responseText) return bridge?.idToken || "";
+      const data = JSON.parse(res.responseText);
+      if (data && data.id_token) {
+        const updated = {
+          ...bridge,
+          idToken: data.id_token,
+          refreshToken: data.refresh_token || bridge.refreshToken,
+          updatedAt: Date.now()
+        };
+        writeStoredAuthBridge(updated);
+        return data.id_token;
+      }
+    } catch {}
+    return bridge?.idToken || "";
+  }
+
+  async function getValidFirebaseIdToken(forceRefresh = false) {
+    const bridge = readStoredAuthBridge();
+    if (!bridge || !bridge.idToken) return "";
+    const ageMs = Date.now() - Number(bridge.updatedAt || 0);
+    if (forceRefresh || ageMs > 45 * 60 * 1000) {
+      return await refreshFirebaseIdToken(bridge);
+    }
+    return bridge.idToken;
+  }
+
+  async function firebaseReq(method, path, bodyObj = undefined) {
+    let token = await getValidFirebaseIdToken(false);
+    if (!token) throw new Error("NO_FIREBASE_TOKEN");
+    const sep = path.includes("?") ? "&" : "?";
+    const buildUrl = (tok) =>
+      `${FIREBASE_DB_URL}${path}.json${tok ? `${sep}auth=${encodeURIComponent(tok)}` : ""}`;
+    const headers = { "Content-Type": "application/json" };
+    const bodyStr = bodyObj !== undefined ? JSON.stringify(bodyObj) : undefined;
+
+    let res = await gmHttpRequest(method, buildUrl(token), headers, bodyStr, 25000);
+    if (res.status === 401 || res.status === 403) {
+      token = await getValidFirebaseIdToken(true);
+      if (token) {
+        res = await gmHttpRequest(method, buildUrl(token), headers, bodyStr, 25000);
+      }
+    }
+    if (!res.ok) throw new Error(`FB_${res.status || "ERR"}`);
+    if (method === "DELETE" || !res.responseText) return null;
+    try {
+      return JSON.parse(res.responseText);
+    } catch {
+      return null;
+    }
+  }
+
+  // ============================================================================
+  // 4) HURRIER BACKOFFICE API CLIENT (Exact 64-bit ID Preservation + JWT Auth)
+  // ============================================================================
+  const HURRIER_API_BASE = "https://eg.me.logisticsbackoffice.com/api";
+
+  function getHurrierBearerToken() {
+    const candidateKeys = [
+      "dhhToken",
+      "token",
+      "access_token",
+      "jwt",
+      "authToken",
+      "id_token"
+    ];
+    const extractJwt = (val) => {
+      if (!val || typeof val !== "string") return "";
+      const clean = val.replace(/^Bearer\s+/i, "").replace(/^"|"$/g, "").trim();
+      if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(clean)) return clean;
+      const m = clean.match(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/);
+      return m ? m[0] : "";
+    };
+    for (const store of [window.localStorage, window.sessionStorage]) {
+      try {
+        for (const k of candidateKeys) {
+          const tok = extractJwt(store.getItem(k));
+          if (tok) return tok;
+        }
+        for (let i = 0; i < store.length; i++) {
+          const k = store.key(i);
+          if (!k || k === AUTH_BRIDGE_STORAGE_KEY) continue;
+          const tok = extractJwt(store.getItem(k));
+          if (tok) return tok;
+        }
+      } catch {}
+    }
+    try {
+      const m = document.cookie.match(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/);
+      if (m) return m[0];
+    } catch {}
+    return "";
+  }
+
+  function preserveLargeJsonIntegers(rawText) {
+    return String(rawText || "").replace(
+      /(:\s*)(\d{15,22})(?=\s*[,}\]])/g,
+      '$1"$2"'
+    );
+  }
+
+  async function hurrierGet(path) {
+    const url = path.startsWith("http")
+      ? path
+      : `${HURRIER_API_BASE}${path.startsWith("/") ? path : `/${path}`}`;
+    const jwt = getHurrierBearerToken();
+    const headers = { Accept: "application/json" };
+    if (jwt) {
+      headers.Authorization = `Bearer ${jwt}`;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);
+    try {
+      const res = await fetch(url, {
+        method: "GET",
+        credentials: "include",
+        headers,
+        signal: ctrl.signal
+      });
+      if (!res.ok) {
+        throw new Error(`HURRIER_${res.status}`);
+      }
+      const rawText = await res.text();
+      if (!rawText) return {};
+      return JSON.parse(preserveLargeJsonIntegers(rawText));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function hurrierGetWithRetry(path, retries = 2, delayMs = 150) {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        return await hurrierGet(path);
+      } catch (err) {
+        lastErr = err;
+        const msg = String(err?.message || "");
+        if (msg === "HURRIER_404" || msg === "HURRIER_401" || msg === "HURRIER_403") {
+          throw err;
+        }
+        if (attempt < retries) {
+          await new Promise((r) => setTimeout(r, delayMs * (attempt + 1)));
+        }
+      }
+    }
+    throw lastErr;
+  }
+
+  let discoveredOrderEndpointPrefix = "";
+  async function fetchFirstValidOrderEndpoint(buildSuffixFn, validatorFn) {
+    const prefixes = Array.from(
+      new Set(
+        [
+          discoveredOrderEndpointPrefix,
+          "/dispatcher-dashboard/orders",
+          "/hurrier/orders",
+          "/hurrier/v1/orders",
+          "/orders"
+        ].filter(Boolean)
+      )
+    );
+    for (const prefix of prefixes) {
+      try {
+        const data = await hurrierGet(`${prefix}${buildSuffixFn()}`);
+        if (validatorFn(data)) {
+          discoveredOrderEndpointPrefix = prefix;
+          return { prefix, data };
+        }
+      } catch {}
+    }
+    return null;
+  }
+
+  // ============================================================================
+  // 5) SHARED HELPERS, RECORD COMPACTORS & PRIORITY YIELDING
+  // ============================================================================
+  let priorityUrgentUntil = 0;
+
+  function isPriorityUrgentActive() {
+    return Date.now() < priorityUrgentUntil;
+  }
+
+  async function waitWhilePriorityUrgent(maxWaitMs = 2200) {
+    const start = Date.now();
+    while (isPriorityUrgentActive() && Date.now() - start < maxWaitMs) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  }
+
+  function normalizeText(v) {
+    return String(v || "")
+      .replace(/&#39;/g, "'")
+      .replace(/&amp;/g, "&")
+      .replace(/&quot;/g, '"')
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function safeFbKey(val) {
+    return String(val || "")
+      .trim()
+      .replace(/[.#$/[\]]/g, "_");
+  }
+
+  function compactDeliveryRecord(rec) {
+    if (!rec || typeof rec !== "object") return rec;
+    const o = rec.order || {};
+    const drop = o.dropoff_address || o.drop_off_address || {};
+    const pick = o.pickup_address || {};
+    const hasTopSps = Array.isArray(rec.starting_points) && rec.starting_points.length > 0;
+
+    return {
+      id: rec.id,
+      is_primary: rec.is_primary,
+      status: rec.status,
+      capacity: rec.capacity,
+      distance: rec.distance,
+      courier_id: rec.courier_id,
+      courier_name: rec.courier_name,
+      starting_points: rec.starting_points || [],
+      order: {
+        id: o.id,
+        code: o.code,
+        confirmation_number: o.confirmation_number,
+        order_code: o.order_code,
+        vendor_order_number: o.vendor_order_number,
+        vendor_name: o.vendor_name,
+        restaurant_name: o.restaurant_name,
+        vendor_code: o.vendor_code,
+        vertical_type: o.vertical_type,
+        vendor_vertical_type: o.vendor_vertical_type,
+        is_pre_order: o.is_pre_order,
+        is_preorder: o.is_preorder,
+        is_cash_collection: o.is_cash_collection,
+        is_card_on_delivery: o.is_card_on_delivery,
+        scheduled_dropoff_at: o.scheduled_dropoff_at,
+        scheduled_drop_off_at: o.scheduled_drop_off_at,
+        scheduled_pickup_at: o.scheduled_pickup_at,
+        placed_at: o.placed_at,
+        send_to_restaurant_at: o.send_to_restaurant_at,
+        restaurant_confirmed_at: o.restaurant_confirmed_at,
+        order_value: o.order_value,
+        total: o.total,
+        tags: o.tags || [],
+        dropoff_address: {
+          city: drop.city,
+          city_name: drop.city_name,
+          street_address: drop.street_address,
+          district: drop.district,
+          building: drop.building,
+          floor: drop.floor,
+          apartment_number: drop.apartment_number,
+          special_instructions: drop.special_instructions,
+          ...(hasTopSps ? {} : { starting_points: drop.starting_points || [] })
+        },
+        pickup_address: {
+          street_address: pick.street_address,
+          district: pick.district,
+          city: pick.city,
+          city_name: pick.city_name
+        },
+        ...(o.customer ? { customer: o.customer } : {}),
+        ...(o.customer_name ? { customer_name: o.customer_name } : {}),
+        ...(o.customer_phone_number ? { customer_phone_number: o.customer_phone_number } : {})
+      }
+    };
+  }
+
+  function buildStartingPointQueryParams(zoneIds) {
+    const clean = Array.from(
+      new Set((Array.isArray(zoneIds) ? zoneIds : []).map(Number).filter((n) => n > 0))
+    );
+    if (clean.length === 0) return "";
+    return clean.map((id) => `starting_point_id%5B%5D=${encodeURIComponent(id)}`).join("&");
+  }
+
+  // Orders farther than this many minutes from their deadline are dropped — on Mahmoud's
+  // request, across Queued/Dispatched/Active alike. Overdue orders (negative minutes) are
+  // always kept, with no cap. A record with no parseable deadline is kept too (Infinity),
+  // since we'd rather show something we can't classify than silently hide it.
+  const DELAY_CUTOFF_MINUTES = 15;
+
+  function minutesUntilDeadline(rec) {
+    const o = rec?.order || {};
+    const iso = o.scheduled_dropoff_at || o.scheduled_drop_off_at || o.scheduled_pickup_at || "";
+    if (!iso) return Infinity;
+    const ms = new Date(iso).getTime();
+    if (Number.isNaN(ms)) return Infinity;
+    return (ms - Date.now()) / 60000;
+  }
+
+  function isWithinDelayCutoff(rec) {
+    const mins = minutesUntilDeadline(rec);
+    if (!Number.isFinite(mins)) return true;
+    return mins <= DELAY_CUTOFF_MINUTES;
+  }
+
+  // ============================================================================
+  // 6) LIVE DELIVERIES FETCHER (Queued / Dispatched / Active - All Pages)
+  // ============================================================================
+  const lastKnownGoodStatusSnapshots = new Map();
+
+  async function fetchAllPagesForDeliveryStatus(statusSlug, zoneIds) {
+    const spQuery = buildStartingPointQueryParams(zoneIds);
+    if (!spQuery) return { records: [], serverTotal: 0 };
+
+    if (isPriorityUrgentActive()) {
+      await waitWhilePriorityUrgent(2200);
+    }
+
+    const p1 = await hurrierGetWithRetry(
+      `/dispatcher-dashboard/deliveries/${statusSlug}?${spQuery}&page=1&per_page=50`,
+      2,
+      150
+    );
+    const firstRecords = Array.isArray(p1?.records) ? p1.records : [];
+    const explicitTotalCount = Number(
+      p1?.total_count ?? p1?.meta?.total_count ?? p1?.pagination?.total_count ?? 0
+    );
+    const explicitTotalPages = Number(
+      p1?.total_pages ??
+        p1?.meta?.total_pages ??
+        p1?.pagination?.total_pages ??
+        (explicitTotalCount > 0 ? Math.ceil(explicitTotalCount / 50) : 0)
+    );
+
+    const allRecords = [...firstRecords];
+    const seenIds = new Set(
+      firstRecords.map((r) => String(r?.id || r?.order?.id || "")).filter(Boolean)
+    );
+    let hadFetchError = false;
+    // True once we've actually seen a short page (<50 records) — that's the one reliable
+    // signal that we've reached the real end of the list, regardless of what Hurrier's own
+    // declared total_count/total_pages said. If we never see this, we can't be sure the
+    // declared total was right OR that our own fetched count is complete.
+    let reachedNaturalEnd = firstRecords.length < 50;
+    let hitPageCap = false;
+    // Pages come back sorted most-urgent-first, so once a page's LAST record is already
+    // beyond the 15-minute cutoff, every record on every later page is guaranteed to be
+    // at least as far away — there is no point fetching further pages for this status.
+    let pastDelayCutoff =
+      firstRecords.length > 0 && !isWithinDelayCutoff(firstRecords[firstRecords.length - 1]);
+
+    const appendUniqueRecords = (recs) => {
+      for (const r of recs) {
+        const rid = String(r?.id || r?.order?.id || "");
+        if (rid) {
+          if (seenIds.has(rid)) continue;
+          seenIds.add(rid);
+        }
+        allRecords.push(r);
+      }
+    };
+
+    if (explicitTotalPages > 1) {
+      const cappedPages = Math.min(45, explicitTotalPages);
+      hitPageCap = explicitTotalPages > 45;
+      let nextPage = 2;
+      while (nextPage <= cappedPages && !reachedNaturalEnd && !pastDelayCutoff) {
+        if (isPriorityUrgentActive()) {
+          await waitWhilePriorityUrgent(2200);
+        }
+        const batchPages = [];
+        for (let p = nextPage; p < nextPage + 6 && p <= cappedPages; p++) {
+          batchPages.push(p);
+        }
+        const results = await Promise.all(
+          batchPages.map((pageNum) =>
+            hurrierGetWithRetry(
+              `/dispatcher-dashboard/deliveries/${statusSlug}?${spQuery}&page=${pageNum}&per_page=50`,
+              2,
+              150
+            )
+              .then((data) => ({
+                ok: true,
+                records: Array.isArray(data?.records) ? data.records : []
+              }))
+              .catch(() => {
+                hadFetchError = true;
+                return { ok: false, records: [] };
+              })
+          )
+        );
+        for (const r of results) {
+          if (!r.ok) continue;
+          if (r.records.length > 0) appendUniqueRecords(r.records);
+          if (r.records.length < 50) reachedNaturalEnd = true;
+          if (r.records.length > 0 && !isWithinDelayCutoff(r.records[r.records.length - 1])) {
+            pastDelayCutoff = true;
+          }
+        }
+        nextPage += batchPages.length;
+      }
+    } else if (firstRecords.length >= 50) {
+      let nextPage = 2;
+      const maxPagesCap = 45;
+      while (nextPage <= maxPagesCap && !reachedNaturalEnd && !pastDelayCutoff) {
+        if (isPriorityUrgentActive()) {
+          await waitWhilePriorityUrgent(2200);
+        }
+        const batchPages = [];
+        for (let p = nextPage; p < nextPage + 6 && p <= maxPagesCap; p++) {
+          batchPages.push(p);
+        }
+        const results = await Promise.all(
+          batchPages.map((pageNum) =>
+            hurrierGetWithRetry(
+              `/dispatcher-dashboard/deliveries/${statusSlug}?${spQuery}&page=${pageNum}&per_page=50`,
+              2,
+              150
+            )
+              .then((data) => ({
+                pageNum,
+                ok: true,
+                records: Array.isArray(data?.records) ? data.records : []
+              }))
+              .catch(() => {
+                hadFetchError = true;
+                return { pageNum, ok: false, records: [] };
+              })
+          )
+        );
+        for (const res of results) {
+          if (!res.ok) continue;
+          if (res.records.length > 0) {
+            appendUniqueRecords(res.records);
+          }
+          if (res.records.length < 50) {
+            reachedNaturalEnd = true;
+          }
+          if (res.records.length > 0 && !isWithinDelayCutoff(res.records[res.records.length - 1])) {
+            pastDelayCutoff = true;
+          }
+        }
+        nextPage += batchPages.length;
+      }
+      if (!reachedNaturalEnd && !pastDelayCutoff && nextPage > maxPagesCap) hitPageCap = true;
+    }
+
+    // Now that pagination has stopped (naturally, at the cap, at an error, or because we
+    // crossed the delay cutoff), drop anything beyond the cutoff — including from a page
+    // that straddled the boundary (some records within 15 minutes, some beyond it).
+    const beforeCutoffCount = allRecords.length;
+    const cutoffRecords = allRecords.filter(isWithinDelayCutoff);
+    const droppedByCutoff = beforeCutoffCount - cutoffRecords.length;
+
+    // Honest completeness verdict:
+    // - "fetch_error": one or more page requests failed even after retries — both our
+    //   fetched count AND Hurrier's declared total are suspect.
+    // - "capped": every request succeeded, but we stopped at the 45-page safety limit
+    //   without ever seeing a short page — there may genuinely be more beyond what we grabbed.
+    // - "complete": we actually walked to a short page, OR deliberately stopped at the
+    //   delay cutoff, with no errors either way — our own fetched (and cutoff-filtered)
+    //   count IS the true count we care about, whatever Hurrier's total_count claimed.
+    const stoppedOnPurpose = reachedNaturalEnd || pastDelayCutoff;
+    const dataIntegrity = hadFetchError ? "fetch_error" : stoppedOnPurpose ? "complete" : "capped";
+
+    const snapKey = `${statusSlug}:${spQuery}`;
+    const prevSnap = lastKnownGoodStatusSnapshots.get(snapKey);
+    if (
+      hadFetchError &&
+      prevSnap &&
+      prevSnap.records.length > cutoffRecords.length &&
+      Date.now() - prevSnap.ts < 30000
+    ) {
+      return {
+        records: prevSnap.records,
+        serverTotal: prevSnap.serverTotal,
+        fetchedCount: prevSnap.records.length,
+        declaredTotal: explicitTotalCount,
+        dataIntegrity: "fetch_error"
+      };
+    }
+
+    // Only trust Hurrier's own declared total_count when we know our walk was incomplete
+    // (capped or errored) — when we genuinely reached the end ourselves (naturally or via
+    // the deadline cutoff), our own count is the one we actually verified AND the one we
+    // actually want to show, so it overrides a declared number that counts far-future
+    // orders we're intentionally not fetching anymore.
+    const finalTotal =
+      dataIntegrity === "complete" ? cutoffRecords.length : Math.max(explicitTotalCount, cutoffRecords.length);
+
+    if (!hadFetchError || cutoffRecords.length >= (prevSnap?.records?.length || 0)) {
+      lastKnownGoodStatusSnapshots.set(snapKey, {
+        records: cutoffRecords,
+        serverTotal: finalTotal,
+        ts: Date.now()
+      });
+    }
+
+    return {
+      records: cutoffRecords,
+      serverTotal: finalTotal,
+      fetchedCount: cutoffRecords.length,
+      declaredTotal: explicitTotalCount,
+      dataIntegrity,
+      droppedByDelayCutoff: droppedByCutoff
+    };
+  }
+
+  // ============================================================================
+  // 7) COURIERS & ZONE STATS FETCHER
+  // ============================================================================
+  let latestCachedCouriersById = new Map();
+
+  function normalizeCourierObject(rawRec, fallbackSpId = null) {
+    const c = rawRec?.courier || rawRec || {};
+    const cid = String(c.id || c.courier_id || "").trim();
+    if (!cid) return null;
+    const meta = rawRec?.current_state_metadata || c.current_state_metadata || {};
+    const veh = rawRec?.vehicle || c.vehicle || {};
+    const vehTypeName =
+      typeof veh === "string" ? veh : veh.vehicle_type_name || veh.icon || "Bike";
+    const vehBagName =
+      typeof veh === "object" && veh.vehicle_bag_type_name ? veh.vehicle_bag_type_name : "";
+    const vehFull = [vehTypeName, vehBagName].filter(Boolean).join("-");
+
+    let stateTime24h = "";
+    const stateTs =
+      meta.ended_at ||
+      meta.scheduled_break_requested_at ||
+      rawRec?.active_shift_started_at ||
+      "";
+    if (stateTs && !String(stateTs).startsWith("0001-01-01")) {
+      const d = new Date(stateTs);
+      if (!Number.isNaN(d.getTime())) {
+        stateTime24h = d.toLocaleTimeString("en-GB", {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false
+        });
+      }
+    }
+
+    return {
+      id: cid,
+      courier_id: cid,
+      user_id: String(c.user_id || c.userId || ""),
+      name: normalizeText(c.name || c.courier_name || `Courier #${cid}`),
+      phone_number: normalizeText(c.phone_number || c.phone || c.mobile || ""),
+      status: String(c.status || rawRec?.status || "working").toLowerCase(),
+      status_until: meta.ended_at || "",
+      performed_by: meta.performed_by || "",
+      status_reason: meta.reason || "",
+      contract_type: c.contract_type || "",
+      contract_name: c.contract_name || "",
+      vehicle_type: vehTypeName,
+      vehicle_full: vehFull || vehTypeName,
+      active_orders_count: Number(
+        rawRec?.active_delivery_count ?? c.active_delivery_count ?? 0
+      ),
+      starting_point_id: Number(meta.starting_point_id || fallbackSpId || 0),
+      state_time_24h: stateTime24h
+    };
+  }
+
+  async function fetchCouriersAndStatsForZones(zoneIds) {
+    const cleanZoneIds = Array.from(
+      new Set((Array.isArray(zoneIds) ? zoneIds : []).map(Number).filter((n) => n > 0))
+    );
+    const zoneStats = [];
+    const dynamicZones = [];
+
+    try {
+      const statsRes = await hurrierGet("/dispatcher-dashboard/stats");
+      const cities = Array.isArray(statsRes?.cities) ? statsRes.cities : [];
+      for (const cityObj of cities) {
+        const cName = cityObj.city_name || "Cairo";
+        const zones = Array.isArray(cityObj?.zones) ? cityObj.zones : [];
+        for (const zObj of zones) {
+          const parentZoneDelay = Math.round(Number(zObj?.stat?.delay || 0) * 10) / 10;
+          const sps = Array.isArray(zObj?.starting_points) ? zObj.starting_points : [];
+          for (const sp of sps) {
+            const spId = Number(sp.id);
+            if (!spId) continue;
+            dynamicZones.push({ id: spId, name: sp.name, city: cName });
+            const st = sp.stat || {};
+            const spDelay = Math.round(Number(st.delay || 0) * 10) / 10;
+            zoneStats.push({
+              id: spId,
+              name: sp.name,
+              city: cName,
+              zone_name: zObj.zone_name || "",
+              delay: spDelay > 0 ? spDelay : parentZoneDelay,
+              zone_delay: parentZoneDelay,
+              stat: st
+            });
+          }
+        }
+      }
+    } catch {}
+
+    const couriersOut = [];
+    const seenKeys = new Set();
+
+    for (let i = 0; i < cleanZoneIds.length; i += 6) {
+      if (isPriorityUrgentActive()) {
+        await waitWhilePriorityUrgent(2200);
+      }
+      const chunk = cleanZoneIds.slice(i, i + 6);
+      const responses = await Promise.all(
+        chunk.map((zid) =>
+          hurrierGet(`/dispatcher-dashboard/couriers?starting_point_id=${encodeURIComponent(zid)}`)
+            .then((data) => ({ zid, list: Array.isArray(data?.couriers) ? data.couriers : [] }))
+            .catch(() => ({ zid, list: [] }))
+        )
+      );
+      for (const { zid, list } of responses) {
+        for (const rawC of list) {
+          const norm = normalizeCourierObject(rawC, zid);
+          if (!norm) continue;
+          latestCachedCouriersById.set(norm.id, norm);
+          const uniqKey = `${zid}:${norm.id}`;
+          if (!seenKeys.has(uniqKey)) {
+            seenKeys.add(uniqKey);
+            couriersOut.push(norm);
+          }
+        }
+      }
+    }
+
+    return { couriers: couriersOut, zoneStats, dynamicZones };
+  }
+
+  // ============================================================================
+  // 9) ULTRA-FAST ON-DEMAND ORDER DETAILS, DELIVERIES (TRANSITIONS) & COURIER
+  // ============================================================================
+  function isValidOrderObj(d) {
+    if (!d || typeof d !== "object") return false;
+    const o = d.order || d;
+    return Boolean(o.id || o.code || o.order_code || o.status);
+  }
+
+  function extractDeliveriesList(d) {
+    if (!d) return [];
+    if (Array.isArray(d)) return d;
+    if (Array.isArray(d.deliveries)) return d.deliveries;
+    if (Array.isArray(d.records)) return d.records;
+    if (Array.isArray(d.order?.deliveries)) return d.order.deliveries;
+    return [];
+  }
+
+  const processedOrderReqTimestamps = new Map();
+  let lastRiderSearchReqId = "";
+
+  async function processOnDemandRequests() {
+    // A) Order Details & Deliveries (Transitions) Requests
+    try {
+      const reqs = await firebaseReq("GET", "/config/order_detail_reqs");
+      if (reqs && typeof reqs === "object") {
+        const pendingEntries = Object.entries(reqs).filter(([key, req]) => {
+          if (!req || typeof req !== "object") return false;
+          const reqAt = Number(req.requestedAt || 0);
+          return reqAt > (processedOrderReqTimestamps.get(key) || 0);
+        });
+
+        if (pendingEntries.length > 0) {
+          priorityUrgentUntil = Date.now() + 2500;
+        }
+
+        await Promise.all(
+          pendingEntries.map(async ([key, req]) => {
+            const reqAt = Number(req.requestedAt || Date.now());
+            processedOrderReqTimestamps.set(key, reqAt);
+
+            const code = String(req.code || key || "").trim();
+            const safeCodeKey = safeFbKey(code);
+            const orderCode = String(req.orderCode || (code ? `HF_EG${code}` : "")).trim();
+            const internalOrderId = String(req.internalOrderId || "").trim();
+            const explicitDeliveryId = String(req.deliveryId || "").trim();
+            const idsToProbe = Array.from(
+              new Set([internalOrderId, code, orderCode].filter(Boolean))
+            );
+
+            const fetchOrderDetailAnyId = async () => {
+              const codesToTry = [];
+              if (code) codesToTry.push(code);
+              if (orderCode && !codesToTry.includes(orderCode)) codesToTry.push(orderCode);
+              for (const cVal of codesToTry) {
+                try {
+                  const res = await hurrierGetWithRetry(
+                    `/dispatcher-dashboard/orders/detail?code=${encodeURIComponent(cVal)}`,
+                    2,
+                    120
+                  );
+                  if (isValidOrderObj(res)) return res;
+                } catch {}
+              }
+              for (const probeId of idsToProbe) {
+                const hit = await fetchFirstValidOrderEndpoint(
+                  () => `/${encodeURIComponent(probeId)}`,
+                  isValidOrderObj
+                );
+                if (hit?.data) return hit.data;
+              }
+              return null;
+            };
+
+            const fetchOrderDeliveriesAnyId = async () => {
+              const codesToTry = [];
+              if (orderCode) codesToTry.push(orderCode);
+              if (code && !codesToTry.includes(code)) codesToTry.push(code);
+              for (const cVal of codesToTry) {
+                try {
+                  const res = await hurrierGetWithRetry(
+                    `/dispatcher-dashboard/orders/detail/deliveries?code=${encodeURIComponent(cVal)}`,
+                    2,
+                    120
+                  );
+                  if (extractDeliveriesList(res).length > 0) return res;
+                } catch {}
+              }
+              for (const probeId of idsToProbe) {
+                const hit = await fetchFirstValidOrderEndpoint(
+                  () => `/${encodeURIComponent(probeId)}/deliveries`,
+                  (d) => extractDeliveriesList(d).length > 0
+                );
+                if (hit?.data) return hit.data;
+              }
+              if (explicitDeliveryId) {
+                const delPrefixes = [
+                  "/hurrier/deliveries",
+                  "/hurrier/v1/deliveries",
+                  "/dispatcher-dashboard/deliveries",
+                  "/deliveries"
+                ];
+                for (const dp of delPrefixes) {
+                  try {
+                    const singleDel = await hurrierGet(
+                      `${dp}/${encodeURIComponent(explicitDeliveryId)}`
+                    );
+                    const dObj = singleDel?.delivery || singleDel;
+                    if (dObj && (Array.isArray(dObj.transitions) || dObj.id)) {
+                      return { deliveries: [dObj] };
+                    }
+                  } catch {}
+                }
+              }
+              return null;
+            };
+
+            // Both requests are started together (they're independent Hurrier API calls),
+            // but we no longer wait for both before writing anything: whichever resolves
+            // first — normally the deliveries/transitions log, which Mahmoud wants shown
+            // first — gets written to Firebase immediately as its own partial update, so
+            // the dashboard can render the movement log before the rest of the modal
+            // arrives, instead of the whole modal waiting on everything together.
+            const existingCachedPromise = firebaseReq(
+              "GET",
+              `/order_details/${encodeURIComponent(safeCodeKey)}`
+            ).catch(() => null);
+            const deliveriesPromise = fetchOrderDeliveriesAnyId().catch(() => null);
+            const detailPromise = fetchOrderDetailAnyId().catch(() => null);
+
+            const prevEntry = (await existingCachedPromise) || {};
+
+            // 1) Deliveries / full movement log — highest priority, write the instant
+            // it's ready rather than waiting on order detail too.
+            let freshDeliveries = await deliveriesPromise;
+            if (freshDeliveries) {
+              const earlyList = extractDeliveriesList(freshDeliveries);
+              const earlyHasDeliveries = earlyList.some(
+                (d) => Array.isArray(d?.transitions) && d.transitions.length > 0
+              );
+              firebaseReq("PUT", `/order_details/${encodeURIComponent(safeCodeKey)}`, {
+                code,
+                detail: prevEntry.detail || null,
+                deliveries: freshDeliveries,
+                deliveriesFetched: Boolean(earlyHasDeliveries),
+                notFound: false,
+                notes: prevEntry.notes || { dispatcher_notes: [] },
+                updatedAt: Date.now()
+              }).catch(() => {});
+            }
+
+            // 2) Order detail — rider/courier, customer, order items, time checks and
+            // important details all come back in this single response, so they
+            // necessarily arrive together as one group right after the movement log.
+            const freshDetail = await detailPromise;
+
+            const embeddedDeliveries =
+              freshDetail?.deliveries || freshDetail?.order?.deliveries || null;
+            if (
+              !freshDeliveries &&
+              Array.isArray(embeddedDeliveries) &&
+              embeddedDeliveries.length > 0
+            ) {
+              freshDeliveries = { deliveries: embeddedDeliveries };
+            }
+
+            const resolvedOidFromDetail = String(
+              freshDetail?.order?.id || freshDetail?.id || ""
+            ).trim();
+            if (
+              !freshDeliveries &&
+              resolvedOidFromDetail &&
+              !idsToProbe.includes(resolvedOidFromDetail)
+            ) {
+              const hit2 = await fetchFirstValidOrderEndpoint(
+                () => `/${encodeURIComponent(resolvedOidFromDetail)}/deliveries`,
+                (d) => extractDeliveriesList(d).length > 0
+              );
+              if (hit2?.data) freshDeliveries = hit2.data;
+            }
+
+            const finalDetail = freshDetail || prevEntry.detail || null;
+            const finalDeliveries = freshDeliveries || prevEntry.deliveries || null;
+            const embeddedNotes =
+              freshDetail?.dispatcher_notes || freshDetail?.order?.dispatcher_notes || null;
+            const finalNotes =
+              (Array.isArray(embeddedNotes) ? { dispatcher_notes: embeddedNotes } : null) ||
+              prevEntry.notes || { dispatcher_notes: [] };
+
+            const delListCheck = extractDeliveriesList(finalDeliveries);
+            const hasDeliveries = delListCheck.some(
+              (d) => Array.isArray(d?.transitions) && d.transitions.length > 0
+            );
+
+            const payload = {
+              code,
+              detail: finalDetail,
+              deliveries: finalDeliveries,
+              deliveriesFetched: Boolean(hasDeliveries || finalDetail),
+              notFound: false,
+              notes: finalNotes,
+              updatedAt: Date.now()
+            };
+            await firebaseReq("PUT", `/order_details/${encodeURIComponent(safeCodeKey)}`, payload);
+            priorityUrgentUntil = 0;
+            firebaseReq("DELETE", `/config/order_detail_reqs/${encodeURIComponent(key)}`).catch(
+              () => {}
+            );
+
+            // Non-blocking background notes check
+            (async () => {
+              try {
+                const notePaths = [
+                  `/dispatcher-dashboard/orders/detail/notes?code=${encodeURIComponent(orderCode)}`,
+                  `/dispatcher-dashboard/orders/detail/notes?code=${encodeURIComponent(code)}`
+                ];
+                for (const np of notePaths) {
+                  try {
+                    const nData = await hurrierGet(np);
+                    const nArr = Array.isArray(nData?.dispatcher_notes)
+                      ? nData.dispatcher_notes
+                      : Array.isArray(nData)
+                      ? nData
+                      : null;
+                    if (nArr && nArr.length > 0) {
+                      await firebaseReq("PATCH", `/order_details/${encodeURIComponent(safeCodeKey)}`, {
+                        notes: { dispatcher_notes: nArr },
+                        updatedAt: Date.now()
+                      });
+                      break;
+                    }
+                  } catch {}
+                }
+              } catch {}
+            })();
+          })
+        );
+      }
+    } catch {}
+
+    // B) On-Demand Courier Profile Requests (queue, not a single slot)
+    // This used to be ONE shared key (/config/courier_detail_req): fine for one courier
+    // card at a time, but when the dashboard needs several DIFFERENT couriers' phone
+    // numbers at once (bulk-copying a follow-up message for multiple selected orders),
+    // each request would overwrite the previous one before the feeder's next 120ms tick —
+    // so most of those lookups were silently lost and the dashboard just burned its full
+    // ~6s polling timeout waiting for a response that was never coming, one order at a
+    // time, which is exactly what made bulk-copy of several orders take a minute or more.
+    // Each request now gets its own slot keyed by courier ID, so distinct lookups can't
+    // clobber each other and several can be resolved together in the same tick.
+    try {
+      const cReqs = await firebaseReq("GET", "/config/courier_detail_reqs");
+      if (cReqs && typeof cReqs === "object") {
+        const pending = Object.entries(cReqs).filter(
+          ([, v]) => v && v.courierId && Number(v.requestedAt || 0) > 0
+        );
+        // Cap per tick so a very large bulk-select doesn't fire a huge burst of Hurrier
+        // requests all at once — the rest are simply picked up on the next 120ms tick.
+        const batch = pending.slice(0, 6);
+        await Promise.all(
+          batch.map(async ([reqKey, v]) => {
+            const cid = String(v.courierId).trim();
+            const safeCidKey = safeFbKey(cid);
+            const cachedC = latestCachedCouriersById.get(cid);
+            let detailData = null;
+
+            if (!cachedC) {
+              const detailCandidates = [
+                `/dispatcher-dashboard/couriers/${encodeURIComponent(cid)}`,
+                `/couriers/${encodeURIComponent(cid)}`
+              ];
+              for (const p of detailCandidates) {
+                try {
+                  const res = await hurrierGet(p);
+                  if (res && (res.id || res.courier?.id || res.user_id || res.courier?.user_id)) {
+                    detailData = res;
+                    break;
+                  }
+                } catch {}
+              }
+            }
+
+            const unwrapped = detailData?.courier || detailData || cachedC || {};
+            const norm = normalizeCourierObject({ courier: unwrapped }, cachedC?.starting_point_id);
+
+            await firebaseReq("PUT", `/courier_details/${encodeURIComponent(safeCidKey)}`, {
+              courier: unwrapped,
+              balance: null,
+              normalized: norm
+                ? {
+                    courierId: norm.id,
+                    userId: norm.user_id,
+                    name: norm.name,
+                    phone: norm.phone_number,
+                    rawStatus: norm.status,
+                    status: norm.status,
+                    statusUntil: norm.status_until,
+                    performedBy: norm.performed_by,
+                    statusReason: norm.status_reason,
+                    contract: norm.contract_type,
+                    vehicle: norm.vehicle_full,
+                    balance: null
+                  }
+                : null,
+              requestedAt: Number(v.requestedAt),
+              updatedAt: Date.now()
+            }).catch(() => {});
+
+            firebaseReq("DELETE", `/config/courier_detail_reqs/${reqKey}`).catch(() => {});
+          })
+        );
+      }
+    } catch {}
+
+    // C) Live Rider Search Request
+    try {
+      const rsReq = await firebaseReq("GET", "/config/rider_search_req");
+      if (rsReq && rsReq.reqId && rsReq.reqId !== lastRiderSearchReqId && rsReq.query) {
+        lastRiderSearchReqId = rsReq.reqId;
+        const rawQ = String(rsReq.query).trim();
+        const qLower = rawQ.toLowerCase();
+        const resultsMap = new Map();
+
+        const addMatch = (norm) => {
+          if (!norm || resultsMap.has(norm.id)) return;
+          resultsMap.set(norm.id, {
+            courierId: norm.id,
+            userId: norm.user_id,
+            name: norm.name,
+            phone: norm.phone_number,
+            status: norm.status,
+            statusUntil: norm.status_until,
+            statusReason: norm.status_reason
+          });
+        };
+
+        for (const norm of latestCachedCouriersById.values()) {
+          if (
+            norm.id === rawQ ||
+            norm.user_id === rawQ ||
+            (norm.phone_number && norm.phone_number.includes(rawQ.replace(/^0+/, ""))) ||
+            norm.name.toLowerCase().includes(qLower)
+          ) {
+            addMatch(norm);
+          }
+        }
+
+        try {
+          const apiSearch = await hurrierGet(
+            `/dispatcher-dashboard/couriers?search=${encodeURIComponent(rawQ)}`
+          );
+          const arr = Array.isArray(apiSearch?.couriers)
+            ? apiSearch.couriers
+            : Array.isArray(apiSearch?.records)
+            ? apiSearch.records
+            : [];
+          for (const item of arr) {
+            const norm = normalizeCourierObject(item);
+            if (norm) {
+              latestCachedCouriersById.set(norm.id, norm);
+              addMatch(norm);
+            }
+          }
+        } catch {}
+
+        await firebaseReq("PUT", "/config/rider_search_res", {
+          reqId: rsReq.reqId,
+          results: Array.from(resultsMap.values()),
+          updatedAt: Date.now()
+        });
+      }
+    } catch {}
+  }
+
+  // ============================================================================
+  // 10) MULTI-TAB LOCK, LEADER ELECTION & MAIN 2-SECOND LIVE SYNC LOOP
+  // ============================================================================
+  const TAB_ID = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const FEEDER_ID = `feeder_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const FEEDER_STARTED_AT = Date.now();
+  // How long a feeder is still trusted as "healthy" after its last successful write before
+  // another feeder (e.g. a second admin's Hurrier tab) takes over its sessions. Lowered from
+  // 20000ms — that window meant a feeder whose tab had already been closed/navigated away
+  // could still be picked as the leader for up to 20s, during which nothing got refreshed.
+  const STALE_DATA_FAILOVER_MS = 10000;
+  const LOCAL_LOCK_KEY = "hurrier_live_sync_local_tab_lock";
+  // How fresh the lock's timestamp must be to be respected, how long since the lock
+  // owner's last successful Firebase write before it's considered stalled, and how often
+  // a dedicated heartbeat (independent of the heavier mainSyncLoop) refreshes it. Lowered
+  // from the previous 9000/15000ms so a second Hurrier tab in the same browser takes over
+  // within a few seconds of the active tab being closed or navigated away, instead of up
+  // to ~9-15s of "errors"/no feeder while switching between tabs.
+  const LOCAL_LOCK_FRESH_MS = 4000;
+  const LOCAL_LOCK_STALLED_MS = 7000;
+  const LOCAL_LOCK_HEARTBEAT_MS = 1200;
+  // v10.50 traffic controls (no effect on the bundle shape):
+  // - Dispatched and Queued are published every Nth cycle; Active every cycle.
+  // - A status array identical to the last accepted write is left out of the PATCH.
+  const FAST_ON_DEMAND_POLL_MS = 1000;
+  const SLOW_STATUS_WRITE_EVERY_N_CYCLES = 3;
+  // Safety belt for the skip above: every Nth cycle the array is sent whether or not it
+  // matches, so any drift between "what we think Firebase holds" and what it actually holds
+  // heals itself inside two minutes. Costs about 1.7 percent of the array traffic.
+  const FULL_ARRAY_RESYNC_EVERY_N_CYCLES = 60;
+  // v10.51: a dashboard build that reports at least this version in its heartbeat gets the
+  // keyed bundle shape. Anything older, or a session that has not reported a version at all
+  // (a tab opened seconds ago, or a build from before this change), keeps the array.
+  const KEYED_SHAPE_MIN_DASH_VERSION = "10.51";
+  // A full rewrite of every record, for the same reason as the array resync above.
+  const KEYED_RESYNC_EVERY_N_CYCLES = 60;
+  let ownsLocalTabLock = true;
+  let isCurrentLeader = true;
+  let isRelayLeader = true;
+  let lastDataSuccessAt = 0;
+  let latestUnionZoneIds = [];
+  let latestActiveSessionsSnapshot = [];
+  // Reported in every bundle write instead of the live Date.now()-mainLoopStartedAt: that
+  // live value restarts near 0 at the beginning of every new cycle (Active round writes
+  // first), so the dashboard's "feeder busy" message kept flickering off and restarting its
+  // count instead of showing one steady number. This holds the PREVIOUS fully-completed
+  // cycle's total duration, which only changes once per cycle, right at the end of it —
+  // so it stays constant and readable throughout the whole following cycle.
+  let lastCompletedCycleDurationMs = 0;
+
+  // Couriers/zoneStats change far less often than live order queues, and fetching them
+  // for every zone on every 2s tick was the single heaviest part of each cycle when many
+  // zones are selected. Cache the result and only refetch every COURIERS_REFRESH_INTERVAL_MS
+  // (or immediately if the set of zones being served changes), freeing most cycles to focus
+  // purely on Queued/Dispatched/Active — which is what actually needs to stay near-live.
+  const COURIERS_REFRESH_INTERVAL_MS = 6000;
+  let cachedCouriersResult = { couriers: [], zoneStats: [], dynamicZones: [] };
+  let cachedCouriersZonesKey = "";
+  let cachedCouriersAt = 0;
+
+  function acquireLocalTabLock(refreshOnlyIfOwned = false) {
+    try {
+      const now = Date.now();
+      const raw = window.localStorage.getItem(LOCAL_LOCK_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.tabId && parsed.tabId !== TAB_ID) {
+          const lockAge = now - Number(parsed.ts || 0);
+          const otherLastOk = Number(parsed.lastOk || 0);
+          const otherStalled = otherLastOk > 0 && now - otherLastOk > LOCAL_LOCK_STALLED_MS;
+          const iAmVisibleOtherHidden = !document.hidden && parsed.isVisible === false;
+          if (lockAge < LOCAL_LOCK_FRESH_MS && !otherStalled && !iAmVisibleOtherHidden) {
+            ownsLocalTabLock = false;
+            return false;
+          }
+        }
+      }
+      if (!refreshOnlyIfOwned || ownsLocalTabLock) {
+        window.localStorage.setItem(
+          LOCAL_LOCK_KEY,
+          JSON.stringify({
+            tabId: TAB_ID,
+            ts: now,
+            isVisible: !document.hidden,
+            lastOk: lastDataSuccessAt
+          })
+        );
+        ownsLocalTabLock = true;
+      }
+      return ownsLocalTabLock;
+    } catch {
+      ownsLocalTabLock = true;
+      return true;
+    }
+  }
+
+  function releaseThisTabLockAndFeeder() {
+    try {
+      const raw = window.localStorage.getItem(LOCAL_LOCK_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.tabId === TAB_ID) {
+          window.localStorage.removeItem(LOCAL_LOCK_KEY);
+        }
+      }
+    } catch {}
+    try {
+      firebaseReq("DELETE", `/config/feeders/${encodeURIComponent(FEEDER_ID)}`).catch(() => {});
+    } catch {}
+  }
+
+  // beforeunload is not fired reliably for every way a tab can go away (e.g. a backgrounded
+  // tab discarded by Chrome to save memory, or bfcache navigations). pagehide fires in more
+  // of those cases, so register both — releaseThisTabLockAndFeeder() is idempotent either way.
+  window.addEventListener("beforeunload", releaseThisTabLockAndFeeder);
+  window.addEventListener("pagehide", releaseThisTabLockAndFeeder);
+
+  function filterRecordByZones(rec, targetZoneIds) {
+    if (!Array.isArray(targetZoneIds) || targetZoneIds.length === 0) return true;
+    const idSet = new Set(targetZoneIds.map(Number));
+    const order = rec?.order || {};
+    const sps = Array.isArray(rec?.starting_points)
+      ? rec.starting_points
+      : Array.isArray(order?.drop_off_address?.starting_points)
+      ? order.drop_off_address.starting_points
+      : Array.isArray(order?.dropoff_address?.starting_points)
+      ? order.dropoff_address.starting_points
+      : [];
+    if (sps.length === 0) return true;
+    return sps.some((sp) => {
+      if (sp && typeof sp === "object" && sp.id) {
+        return idSet.has(Number(sp.id));
+      }
+      return true;
+    });
+  }
+
+  // v10.53: DIAGNOSTIC ONLY. Counts what a strict zone filter WOULD have dropped, so the
+  // decision to tighten filtering can be made on real numbers instead of on a guess.
+  // Nothing in this function changes which records go out; it only counts them.
+  function zoneAuditForRecords(records, zIds) {
+    const idSet = new Set((Array.isArray(zIds) ? zIds : []).map(Number).filter((n) => n > 0));
+    const a = {
+      arrived: 0,
+      mine: 0,
+      withZoneId: 0,
+      noZone: 0,
+      nameOnlySp: 0,
+      idlessOnly: 0,
+      foreignOnly: 0,
+      strictWouldDrop: 0,
+      droppedLooksReal: 0,
+      droppedSplit: 0
+    };
+    const lists = { dropped: [], real: [], noZone: [], idless: [], foreign: [] };
+    const rid = (rec) => String(rec?.id || rec?.order?.id || "").trim();
+    for (const rec of records) {
+      a.arrived += 1;
+      const order = rec?.order || {};
+      const sps = Array.isArray(rec?.starting_points)
+        ? rec.starting_points
+        : Array.isArray(order?.dropoff_address?.starting_points)
+        ? order.dropoff_address.starting_points
+        : Array.isArray(order?.drop_off_address?.starting_points)
+        ? order.drop_off_address.starting_points
+        : [];
+      const ids = [];
+      let anyIdless = false;
+      for (const sp of sps) {
+        if (sp && typeof sp === "object" && sp.id) ids.push(Number(sp.id));
+        else anyIdless = true;
+      }
+      if (sps.length === 0) {
+        a.noZone += 1;
+        if (rid(rec)) lists.noZone.push(rid(rec));
+      }
+      if (anyIdless) a.nameOnlySp += 1;
+      if (ids.length > 0) a.withZoneId += 1;
+      if (sps.length > 0 && ids.length === 0) {
+        a.idlessOnly += 1;
+        if (rid(rec)) lists.idless.push(rid(rec));
+      }
+      if (ids.some((id) => idSet.has(id))) {
+        a.mine += 1;
+        continue;
+      }
+      a.strictWouldDrop += 1;
+      if (rid(rec)) lists.dropped.push(rid(rec));
+      if (ids.length > 0) {
+        a.foreignOnly += 1;
+        if (rid(rec)) lists.foreign.push(rid(rec));
+      }
+      const courier = String(rec?.courier_name || rec?.courier_id || "").trim();
+      const hasCourier =
+        Boolean(courier) &&
+        courier !== "-" &&
+        courier !== "Assigning..." &&
+        courier !== "Pending Acceptance";
+      const mins = minutesUntilDeadline(rec);
+      const alreadyLate = Number.isFinite(mins) && mins < 0;
+      if (hasCourier && alreadyLate) {
+        a.droppedLooksReal += 1;
+        if (rid(rec)) lists.real.push(rid(rec));
+      }
+      const isSplit =
+        rec?.is_primary === false ||
+        (Array.isArray(order?.tags) && order.tags.includes("split_order"));
+      if (isSplit) a.droppedSplit += 1;
+    }
+    return { counts: a, lists };
+  }
+
+  // v10.53: distinct-order totals for the current day, so a day of cycles cannot inflate the
+  // number by counting the same order every 2 seconds. Reset when the local date changes.
+  const ZONE_AUDIT_DAY_CAP = 20000;
+  let zoneAuditDay = { dayKey: "", byKey: new Map() };
+  function zoneAuditDayKey() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+      d.getDate()
+    ).padStart(2, "0")}`;
+  }
+  function mergeZoneAuditDay(sessionId, statusKey, lists) {
+    const key = zoneAuditDayKey();
+    if (zoneAuditDay.dayKey !== key) zoneAuditDay = { dayKey: key, byKey: new Map() };
+    const mapKey = `${sessionId}|${statusKey}`;
+    let entry = zoneAuditDay.byKey.get(mapKey);
+    if (!entry) {
+      entry = { dropped: new Set(), real: new Set(), noZone: new Set(), idless: new Set(), foreign: new Set(), capped: false };
+      zoneAuditDay.byKey.set(mapKey, entry);
+    }
+    for (const field of ["dropped", "real", "noZone", "idless", "foreign"]) {
+      const set = entry[field];
+      for (const id of lists[field] || []) {
+        if (set.size >= ZONE_AUDIT_DAY_CAP) {
+          entry.capped = true;
+          break;
+        }
+        set.add(id);
+      }
+    }
+    return {
+      dayKey: zoneAuditDay.dayKey,
+      droppedToday: entry.dropped.size,
+      looksRealToday: entry.real.size,
+      noZoneToday: entry.noZone.size,
+      idlessToday: entry.idless.size,
+      foreignToday: entry.foreign.size,
+      dayCapped: entry.capped
+    };
+  }
+
+  // Latest audit per session+status, used to publish one rollup the dashboard can read.
+  const zoneAuditLatest = new Map();
+
+  let isMainLoopRunning = false;
+  let mainLoopStartedAt = 0;
+  // v10.50: cycles completed, used only to decide which cycles publish the slow statuses.
+  let completedCycleCount = 0;
+  // v10.50: the exact array JSON Firebase last accepted, per session+status. When the array
+  // for a status is byte-identical to this, the whole board is not resent — only the small
+  // liveness/count fields are. Keyed by sessionId|statusKey; cleared on a failed write so a
+  // rejected payload is never treated as published.
+  const lastAcceptedArrayJson = new Map();
+  // v10.51: what this feeder last wrote for a session+status, in whichever shape that
+  // session asked for, so the next cycle can send only the difference.
+  //   { mode: "array", arrayJson }
+  //   { mode: "keyed", orderJson, records: Map(id -> { json, key }) }
+  const sessionShapeState = new Map();
+
+  async function mainSyncLoop() {
+    if (isMainLoopRunning) {
+      if (ownsLocalTabLock) {
+        acquireLocalTabLock(true);
+      }
+      if (mainLoopStartedAt && Date.now() - mainLoopStartedAt > 45000) {
+        isMainLoopRunning = false;
+      } else {
+        return;
+      }
+    }
+    if (!acquireLocalTabLock(false)) {
+      setBadge("#64748b", `v${SCRIPT_VERSION} [2nd Tab Standby]`);
+      return;
+    }
+
+    const bridge = readStoredAuthBridge();
+    if (!bridge || !bridge.idToken) {
+      setBadge("#d97706", `v${SCRIPT_VERSION} • Open Dashboard Tab Once`);
+      return;
+    }
+
+    isMainLoopRunning = true;
+    mainLoopStartedAt = Date.now();
+    try {
+      const myEmail = String(getBridgedLeaderEmail() || "").trim().toLowerCase();
+      const now = Date.now();
+
+      await firebaseReq("PUT", `/config/feeders/${encodeURIComponent(FEEDER_ID)}`, {
+        feederId: FEEDER_ID,
+        email: myEmail,
+        isVisible: !document.hidden,
+        startedAt: FEEDER_STARTED_AT,
+        lastDataSuccessAt,
+        updatedAt: now
+      }).catch(() => {});
+
+      let sessionsReadFailed = false;
+      let sessionsReadErr = "";
+      // One timestamp for the whole cycle. It used to be Date.now() in each of the four
+      // PATCHes below, so the bundle's updatedAt changed four times per cycle and every
+      // listening dashboard was told about each one. One stamp per cycle carries the same
+      // meaning — the feeder is alive and this is the cycle it just finished — for a quarter
+      // of the writes.
+      const cycleStamp = Date.now();
+
+      const [sessionsRaw, feedersRaw] = await Promise.all([
+        firebaseReq("GET", "/active_sessions").catch((e) => {
+          sessionsReadFailed = true;
+          sessionsReadErr = e?.message || "ERR";
+          return {};
+        }),
+        firebaseReq("GET", "/config/feeders").catch(() => ({}))
+      ]);
+
+      const sessionsObj = sessionsRaw || {};
+      const activeSessions = Object.values(sessionsObj).filter(
+        (s) => s && s.sessionId && now - Number(s.lastSeen || 0) < 35000
+      );
+
+      if (sessionsReadFailed) {
+        setBadge(
+          "#b91c1c",
+          `v${SCRIPT_VERSION} • Firebase Read Error (${sessionsReadErr}) — Refresh Dashboard`
+        );
+        return;
+      }
+
+      const isFeederDataHealthy = (fVal, refNow) => {
+        const lastOk = Number(fVal?.lastDataSuccessAt || 0);
+        if (lastOk > 0) {
+          return refNow - lastOk <= STALE_DATA_FAILOVER_MS;
+        }
+        const started = Number(fVal?.startedAt || fVal?.updatedAt || 0);
+        return refNow - started <= STALE_DATA_FAILOVER_MS;
+      };
+
+      const feedersObj = feedersRaw && typeof feedersRaw === "object" ? feedersRaw : {};
+      const activeFeeders = [];
+      for (const [fKey, fVal] of Object.entries(feedersObj)) {
+        if (!fVal || !fVal.feederId) continue;
+        const age = now - Number(fVal.updatedAt || 0);
+        if (age < 9500) {
+          activeFeeders.push({
+            ...fVal,
+            isHealthy: isFeederDataHealthy(fVal, now)
+          });
+        } else if (age > 18000) {
+          firebaseReq("DELETE", `/config/feeders/${encodeURIComponent(fKey)}`).catch(() => {});
+        }
+      }
+      if (!activeFeeders.some((f) => f.feederId === FEEDER_ID)) {
+        const selfObj = {
+          feederId: FEEDER_ID,
+          email: myEmail,
+          isVisible: !document.hidden,
+          startedAt: FEEDER_STARTED_AT,
+          lastDataSuccessAt,
+          updatedAt: now
+        };
+        activeFeeders.push({
+          ...selfObj,
+          isHealthy: isFeederDataHealthy(selfObj, now)
+        });
+      }
+
+      activeFeeders.sort((a, b) => {
+        const healthDiff = (b.isHealthy ? 1 : 0) - (a.isHealthy ? 1 : 0);
+        if (healthDiff !== 0) return healthDiff;
+        const visDiff = (b.isVisible ? 1 : 0) - (a.isVisible ? 1 : 0);
+        if (visDiff !== 0) return visDiff;
+        return String(a.feederId).localeCompare(String(b.feederId));
+      });
+
+      const primaryRelayFeeder = activeFeeders[0];
+      isRelayLeader = !primaryRelayFeeder || primaryRelayFeeder.feederId === FEEDER_ID;
+      isCurrentLeader = true;
+
+      const healthyFeederEmails = new Set(
+        activeFeeders
+          .filter((f) => f.isHealthy)
+          .map((f) => String(f.email || "").trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const sameEmailFeeders = activeFeeders.filter(
+        (f) => String(f.email || "").trim().toLowerCase() === myEmail
+      );
+      const isPrimaryForMyEmail =
+        !myEmail || sameEmailFeeders.length === 0 || sameEmailFeeders[0].feederId === FEEDER_ID;
+
+      let targetSessions = activeSessions.filter((s) => {
+        const sEmail = String(s.email || "").trim().toLowerCase();
+        if (myEmail && sEmail === myEmail) {
+          return isPrimaryForMyEmail;
+        }
+        if (isRelayLeader && (!sEmail || !healthyFeederEmails.has(sEmail))) {
+          return true;
+        }
+        return false;
+      });
+
+      const buildUnionZones = (sessList) => {
+        const set = new Set();
+        for (const s of sessList) {
+          if (Array.isArray(s.zoneIds)) {
+            s.zoneIds.forEach((zid) => {
+              const n = Number(zid);
+              if (n > 0) set.add(n);
+            });
+          }
+        }
+        return Array.from(set);
+      };
+      let unionZoneIds = buildUnionZones(targetSessions);
+      latestUnionZoneIds = unionZoneIds;
+      latestActiveSessionsSnapshot = activeSessions;
+
+      let emergencyTakeover = false;
+      if (activeSessions.length > 0 && unionZoneIds.length === 0) {
+        try {
+          const hb = await firebaseReq("GET", "/config/bundle_feed_heartbeat");
+          const hbUpdatedAt = Number(hb?.updatedAt || 0);
+          if (!hbUpdatedAt || now - hbUpdatedAt > 40000) emergencyTakeover = true;
+        } catch {
+          emergencyTakeover = true;
+        }
+      }
+
+      if (activeSessions.length === 0) {
+        setBadge(
+          isRelayLeader ? "#15803d" : "#0d9488",
+          `v${SCRIPT_VERSION} [${isRelayLeader ? "Primary Relay" : "Admin Feeder"}] Waiting for Dashboard...`
+        );
+        return;
+      }
+
+      if (emergencyTakeover) {
+        targetSessions = activeSessions.slice();
+        unionZoneIds = buildUnionZones(targetSessions);
+        latestUnionZoneIds = unionZoneIds;
+        setBadge(
+          "#b45309",
+          `v${SCRIPT_VERSION} [Emergency Takeover] Publishing for ${targetSessions.length} Session${targetSessions.length > 1 ? "s" : ""}`
+        );
+      }
+
+      if (unionZoneIds.length === 0) {
+        setBadge(
+          isRelayLeader ? "#15803d" : "#0d9488",
+          `v${SCRIPT_VERSION} [${isRelayLeader ? "Primary Relay" : "Admin Feeder"}] Sessions Have No Zones`
+        );
+        return;
+      }
+
+      const activeViewersSummary = activeSessions.map((s) => ({
+        sessionId: s.sessionId,
+        email: s.email || "",
+        employeeName: s.employeeName || s.email || "User",
+        zoneCount: Array.isArray(s.zoneIds) ? s.zoneIds.length : 0,
+        activeTab: s.activeTab || "Active"
+      }));
+
+      // The Completed Orders bundle fields were removed in v10.35 and the dashboard no longer
+      // reads them, so there is nothing to null out here any more.
+
+      // --- Concurrent fetch, progressive write ----------------------------------------
+      // Active/Dispatched/Queued are fetched in parallel (see Promise.all below) so the
+      // cycle takes as long as the SLOWEST of the three, not their sum. Each one still
+      // PATCHes only its own slice of every session's bundle the moment it personally
+      // resolves — Firebase's multi-path update leaves the other slices untouched — so
+      // whichever status finishes first (usually Active) reaches the dashboard without
+      // waiting on the other two.
+      let lastWriteError = "";
+      let writeOkCount = 0;
+
+      // The cross-tab "is anyone actually serving the dashboard" signal (used by OTHER
+      // feeders — e.g. a second admin's tab, or this same tab on a later cycle — to decide
+      // whether to declare an Emergency Takeover) used to only update once, at the very
+      // end of the whole cycle, after Couriers. Under heavy order volume a single cycle can
+      // legitimately take 40s+, which made that heartbeat look stale well before the primary
+      // feeder actually died — triggering a second feeder to duplicate the exact same heavy
+      // fetch work on top of the first, doubling the load on Hurrier's API and making the
+      // real problem worse instead of recovering from it. Touching the heartbeat after EVERY
+      // round (not just the last one) means "still working" shows up as soon as it's true.
+      const touchHeartbeat = (okCount) => {
+        if (okCount <= 0) return;
+        lastDataSuccessAt = Date.now();
+        firebaseReq("PATCH", `/config/feeders/${encodeURIComponent(FEEDER_ID)}`, {
+          lastDataSuccessAt,
+          updatedAt: lastDataSuccessAt
+        }).catch(() => {});
+        firebaseReq("PUT", "/config/bundle_feed_heartbeat", {
+          feederId: FEEDER_ID,
+          sessions: okCount,
+          updatedAt: lastDataSuccessAt
+        }).catch(() => {});
+      };
+
+      const writeStatusSlice = async (statusKey, res) => {
+        const compact = res.records.map(compactDeliveryRecord);
+        const results = await Promise.all(
+          targetSessions.map(async (sess) => {
+            const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
+            const sessRecords = compact.filter((r) => filterRecordByZones(r, zIds));
+            // v10.53 diagnostic: counts only, computed on the same list, before anything is
+            // written. `kept` is what the current permissive filter actually let through.
+            const auditRun = zoneAuditForRecords(compact, zIds);
+            const audit = auditRun.counts;
+            audit.kept = sessRecords.length;
+            audit.at = cycleStamp;
+            Object.assign(audit, mergeZoneAuditDay(sess.sessionId, statusKey, auditRun.lists));
+            zoneAuditLatest.set(`${sess.sessionId}|${statusKey}`, {
+              sessionId: sess.sessionId,
+              email: sess.email || "",
+              employeeName: sess.employeeName || "",
+              zoneCount: zIds.length,
+              status: statusKey,
+              ...audit
+            });
+            // When we trust our own walk (dataIntegrity "complete"), this session's own
+            // fetched count IS its true total — no need to touch the union-wide number at
+            // all. When we don't (capped/fetch_error), the union total is all we have, so
+            // scale it down by this session's share of what was actually fetched, rather
+            // than reporting every session the full combined total of every open session's
+            // zones (the reported bug: a 2-zone session seeing an 841-order grand total).
+            const sessTotal =
+              res.dataIntegrity === "complete"
+                ? sessRecords.length
+                : Math.round(
+                    res.serverTotal * (sessRecords.length / Math.max(1, res.records.length))
+                  );
+            const shapeKey = `${sess.sessionId}|${statusKey}`;
+            const previousState = sessionShapeState.get(shapeKey);
+            const patchBody = {
+              scriptVersion: SCRIPT_VERSION,
+              updatedAt: cycleStamp,
+              cycleDurationMs: lastCompletedCycleDurationMs,
+              [`counts/${statusKey}`]: sessRecords.length,
+              [`serverTotals/${statusKey}`]: sessTotal,
+              [`fetchedTotals/${statusKey}`]: sessRecords.length,
+              [`dataIntegrity/${statusKey}`]: res.dataIntegrity || "complete",
+              [`zoneAudit/${statusKey}`]: audit,
+              activeViewers: activeViewersSummary
+            };
+            const commit = (state) =>
+              firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, patchBody)
+                .then(() => {
+                  sessionShapeState.set(shapeKey, state);
+                  lastAcceptedArrayJson.delete(shapeKey);
+                  return true;
+                })
+                .catch((err) => {
+                  lastWriteError = err?.message || "ERR";
+                  // Forget what we thought Firebase held, so the next cycle resends
+                  // everything rather than assuming a write that may not have landed.
+                  sessionShapeState.delete(shapeKey);
+                  lastAcceptedArrayJson.delete(shapeKey);
+                  return false;
+                });
+
+            if (!supportsKeyedShape(sess)) {
+              // ---- legacy array shape, exactly as v10.50 ----
+              const arrayJson = JSON.stringify(sessRecords);
+              const forceFullArray =
+                completedCycleCount > 0 &&
+                completedCycleCount % FULL_ARRAY_RESYNC_EVERY_N_CYCLES === 0;
+              const arrayUnchanged =
+                !forceFullArray &&
+                previousState &&
+                previousState.mode === "array" &&
+                previousState.arrayJson === arrayJson;
+              if (!arrayUnchanged) {
+                // Writing the array at the node path replaces the whole node, so this also
+                // clears any per-record keys left by an earlier keyed write.
+                patchBody[`tabRecords/${statusKey}`] = sessRecords;
+              }
+              if (previousState && previousState.mode === "keyed") {
+                patchBody[`tabOrder/${statusKey}`] = null;
+              }
+              return commit({ mode: "array", arrayJson });
+            }
+
+            // ---- keyed shape, for dashboards that report 10.51 or newer ----
+            const desired = new Map();
+            const orderArr = [];
+            for (const r of sessRecords) {
+              const id = String(r && r.id != null ? r.id : "").trim();
+              if (!id || desired.has(id)) continue;
+              orderArr.push(id);
+              desired.set(id, { json: JSON.stringify(r), key: safeFbKey(id), rec: r });
+            }
+            const orderJson = JSON.stringify(orderArr);
+
+            // What do we believe is in the node right now? Our own last write when we have
+            // one; otherwise one read, so leftovers from an earlier run (or from the array
+            // shape) are deleted rather than left behind for ever.
+            let previous = null; // Map(id -> { json, key })
+            let staleKeys = [];
+            if (previousState && previousState.mode === "keyed") {
+              previous = previousState.records;
+            } else if (previousState && previousState.mode === "array") {
+              let arr = [];
+              try {
+                arr = JSON.parse(previousState.arrayJson || "[]");
+              } catch {}
+              previous = new Map();
+              (Array.isArray(arr) ? arr : []).forEach((r) => {
+                const id = String(r && r.id != null ? r.id : "").trim();
+                if (id) previous.set(id, { json: JSON.stringify(r), key: safeFbKey(id) });
+              });
+              staleKeys = Array.from({ length: Array.isArray(arr) ? arr.length : 0 }, (_, i) =>
+                String(i)
+              );
+            } else {
+              const existing = await firebaseReq(
+                "GET",
+                `/session_bundles/${encodeURIComponent(sess.sessionId)}/tabRecords/${statusKey}`
+              ).catch(() => null);
+              previous = new Map();
+              if (existing && typeof existing === "object") {
+                for (const [k, v] of Object.entries(existing)) {
+                  if (!v || typeof v !== "object") continue;
+                  const id = String(v.id != null && v.id !== "" ? v.id : k).trim();
+                  if (!id) continue;
+                  previous.set(id, { json: JSON.stringify(v), key: k });
+                  if (/^\d+$/.test(k)) staleKeys.push(k);
+                }
+              }
+            }
+
+            const forceFullKeyed =
+              completedCycleCount > 0 &&
+              completedCycleCount % KEYED_RESYNC_EVERY_N_CYCLES === 0;
+            // Coming from the array shape (or from nothing), the same records live under
+            // numeric keys. They have to be written under their own keys even when their
+            // content has not changed, or the numeric keys get deleted and the node ends up
+            // empty. This was caught by the switch test, not by reading the code.
+            const shapeChangedToKeyed = !previousState || previousState.mode !== "keyed";
+            let changedRecords = 0;
+            for (const [id, entry] of desired) {
+              const before = previous.get(id);
+              if (forceFullKeyed || shapeChangedToKeyed || !before || before.json !== entry.json) {
+                patchBody[`tabRecords/${statusKey}/${entry.key}`] = entry.rec;
+                changedRecords += 1;
+              }
+            }
+            // An order that left this status has to be deleted by key. This is the write
+            // that keeps a board honest: without it the row would sit there for ever.
+            for (const [id, before] of previous) {
+              if (desired.has(id)) continue;
+              patchBody[`tabRecords/${statusKey}/${before.key}`] = null;
+            }
+            for (const k of staleKeys) {
+              if (desired.has(k)) continue;
+              patchBody[`tabRecords/${statusKey}/${k}`] = null;
+            }
+            const orderUnchanged =
+              previousState &&
+              previousState.mode === "keyed" &&
+              previousState.orderJson === orderJson &&
+              !forceFullKeyed;
+            if (!orderUnchanged) patchBody[`tabOrder/${statusKey}`] = orderArr;
+
+            const nextRecords = new Map();
+            for (const [id, entry] of desired) nextRecords.set(id, { json: entry.json, key: entry.key });
+            return commit({ mode: "keyed", orderJson, records: nextRecords });
+          })
+        );
+        const okCount = results.filter(Boolean).length;
+        writeOkCount = Math.max(writeOkCount, okCount);
+        touchHeartbeat(okCount);
+      };
+
+      // Active / Dispatched / Queued are fetched CONCURRENTLY (not one after another —
+      // sequencing them made the cycle take their SUM instead of their MAX, which is what
+      // caused the multi-minute STALE gaps). Each one is still written the instant it
+      // resolves rather than waiting for the other two, so Active still tends to reach the
+      // dashboard first on a typical cycle without penalizing total cycle time to get there.
+      // v10.50: Dispatched and Queued are fetched AND published every Nth cycle only.
+      // Fetching them every cycle and then choosing not to publish would burn the larger
+      // half of the cost for nothing, and the dashboard's freshness is the same either way:
+      // what it receives is a cycle-N snapshot on cycle N, whether or not the feeder also
+      // looked on cycles N-1 and N-2. Active is still every cycle, so the live board and the
+      // badge count are untouched.
+      const publishSlowStatuses = completedCycleCount % SLOW_STATUS_WRITE_EVERY_N_CYCLES === 0;
+      const [activeRes, dispatchedRes, queuedRes] = await Promise.all([
+        fetchAllPagesForDeliveryStatus("active", unionZoneIds).then((res) =>
+          writeStatusSlice("Active", res).then(() => res)
+        ),
+        publishSlowStatuses
+          ? fetchAllPagesForDeliveryStatus("dispatched", unionZoneIds).then((res) =>
+              writeStatusSlice("Dispatched", res).then(() => res)
+            )
+          : Promise.resolve(null),
+        publishSlowStatuses
+          ? fetchAllPagesForDeliveryStatus("queued", unionZoneIds).then((res) =>
+              writeStatusSlice("Queued", res).then(() => res)
+            )
+          : Promise.resolve(null)
+      ]);
+
+      // 4) Couriers / zoneStats — lowest priority, and cached across cycles (see above)
+      const unionZonesKey = unionZoneIds.slice().sort((a, b) => a - b).join(",");
+      const shouldRefreshCouriers =
+        unionZonesKey !== cachedCouriersZonesKey ||
+        Date.now() - cachedCouriersAt > COURIERS_REFRESH_INTERVAL_MS;
+      const couriersData = shouldRefreshCouriers
+        ? await fetchCouriersAndStatsForZones(unionZoneIds).then((res) => {
+            cachedCouriersResult = res;
+            cachedCouriersZonesKey = unionZonesKey;
+            cachedCouriersAt = Date.now();
+            return res;
+          })
+        : cachedCouriersResult;
+
+      if (isRelayLeader && couriersData.dynamicZones.length > 0) {
+        firebaseReq("PUT", "/config/dynamic_zones_catalog", couriersData.dynamicZones).catch(
+          () => {}
+        );
+      }
+
+      // This is the true end of the cycle (couriers is the last round) — lock in the real
+      // total now, so it reports correctly here and then stays steady through the writes
+      // of the entire next cycle, instead of flickering back toward 0 at the next Active
+      // round and climbing again.
+      lastCompletedCycleDurationMs = Date.now() - mainLoopStartedAt;
+
+      const courierWriteResults = await Promise.all(
+        targetSessions.map((sess) => {
+          const zIds = Array.isArray(sess.zoneIds) ? sess.zoneIds.map(Number) : [];
+          const zSet = new Set(zIds);
+          const sessCouriers = couriersData.couriers.filter((c) =>
+            zSet.has(Number(c.starting_point_id))
+          );
+          // zoneStats used to go out whole: every starting point in every city, so each
+          // session carried the delay of zones it never displays. The dashboard filters this
+          // list to its own zones — by id, or by the name of one of its zones — so applying
+          // the same filter here sends exactly what it reads and nothing else.
+          const sessZoneNames = new Set(
+            couriersData.zoneStats
+              .filter((zs) => zSet.has(Number(zs.id)))
+              .map((zs) => String(zs.name || "").trim().toLowerCase())
+              .filter(Boolean)
+          );
+          const sessZoneStats = couriersData.zoneStats.filter(
+            (zs) =>
+              zSet.has(Number(zs.id)) ||
+              sessZoneNames.has(String(zs.name || "").trim().toLowerCase())
+          );
+          return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
+            scriptVersion: SCRIPT_VERSION,
+            updatedAt: cycleStamp,
+            cycleDurationMs: lastCompletedCycleDurationMs,
+            couriers: sessCouriers,
+            zoneStats: sessZoneStats,
+            activeViewers: activeViewersSummary
+          })
+            .then(() => true)
+            .catch((err) => {
+              lastWriteError = err?.message || "ERR";
+              return false;
+            });
+        })
+      );
+      // v10.53 diagnostic rollup: one shared node the dashboard can read on demand, so the
+      // relay leader can see every session it serves, not just its own. Written by the relay
+      // leader only, once per cycle, and pruned of sessions that stopped writing.
+      if (isRelayLeader) {
+        const nowMs = Date.now();
+        for (const [k, v] of Array.from(zoneAuditLatest.entries())) {
+          if (!v || nowMs - Number(v.at || 0) > 15 * 60 * 1000) zoneAuditLatest.delete(k);
+        }
+        const rows = Array.from(zoneAuditLatest.values());
+        if (rows.length > 0) {
+          const sessionsOut = {};
+          const totals = {
+            arrived: 0,
+            mine: 0,
+            kept: 0,
+            noZone: 0,
+            nameOnlySp: 0,
+            idlessOnly: 0,
+            foreignOnly: 0,
+            strictWouldDrop: 0,
+            droppedLooksReal: 0,
+            droppedSplit: 0,
+            droppedToday: 0,
+            looksRealToday: 0,
+            noZoneToday: 0,
+            idlessToday: 0,
+            foreignToday: 0
+          };
+          for (const r of rows) {
+            if (!sessionsOut[r.sessionId]) {
+              sessionsOut[r.sessionId] = {
+                email: r.email,
+                employeeName: r.employeeName,
+                zoneCount: r.zoneCount,
+                statuses: {}
+              };
+            }
+            const bucket = sessionsOut[r.sessionId].statuses[r.status] || {
+              arrived: 0,
+              mine: 0,
+              kept: 0,
+              noZone: 0,
+              nameOnlySp: 0,
+              idlessOnly: 0,
+              foreignOnly: 0,
+              strictWouldDrop: 0,
+              droppedLooksReal: 0,
+              droppedSplit: 0,
+              droppedToday: 0,
+              looksRealToday: 0,
+              noZoneToday: 0,
+              idlessToday: 0,
+              foreignToday: 0
+            };
+            for (const k of Object.keys(bucket)) {
+              bucket[k] += Number(r[k] || 0);
+              totals[k] += Number(r[k] || 0);
+            }
+            sessionsOut[r.sessionId].statuses[r.status] = bucket;
+          }
+          firebaseReq("PUT", "/config/zone_audit_rollup", {
+            at: cycleStamp,
+            scriptVersion: SCRIPT_VERSION,
+            cycle: completedCycleCount,
+            dayKey: zoneAuditDayKey(),
+            feederId: FEEDER_ID,
+            sessions: sessionsOut,
+            total: totals
+          }).catch(() => {});
+        }
+      }
+
+      const courierOkCount = courierWriteResults.filter(Boolean).length;
+      writeOkCount = Math.max(writeOkCount, courierOkCount);
+      touchHeartbeat(courierOkCount);
+
+      if (writeOkCount === 0 && targetSessions.length > 0) {
+        setBadge(
+          "#b91c1c",
+          `v${SCRIPT_VERSION} • Bundle Publish Failed (${lastWriteError || "Write Error"})`
+        );
+        return;
+      }
+
+      const cycleSecLabel = `${(Math.max(0, Date.now() - mainLoopStartedAt) / 1000).toFixed(1)}s`;
+      if (isRelayLeader) {
+        setBadge(
+          "#15803d",
+          `v${SCRIPT_VERSION} [Primary Relay] Live (cycle ${cycleSecLabel}) • ${activeFeeders.length} Admin${
+            activeFeeders.length > 1 ? "s" : ""
+          } • ${activeSessions.length} Viewers • ${activeRes.records.length} Act`
+        );
+      } else {
+        setBadge(
+          "#0d9488",
+          `v${SCRIPT_VERSION} [Active Admin Feeder] Live (cycle ${cycleSecLabel}) • ${targetSessions.length} Tab${
+            targetSessions.length > 1 ? "s" : ""
+          } • ${activeRes.records.length} Act`
+        );
+      }
+    } catch (err) {
+      const stalledSec =
+        lastDataSuccessAt > 0 ? Math.round((Date.now() - lastDataSuccessAt) / 1000) : 0;
+      if (stalledSec > 20) {
+        setBadge(
+          "#b91c1c",
+          `v${SCRIPT_VERSION} [Stalled ${stalledSec}s • Failover Active] Retrying...`
+        );
+      } else {
+        setBadge("#b91c1c", `v${SCRIPT_VERSION} • Retry (${err?.message || "Sync"})`);
+      }
+    } finally {
+      isMainLoopRunning = false;
+      completedCycleCount += 1;
+    }
+  }
+
+  setTimeout(mainSyncLoop, 600);
+  setInterval(mainSyncLoop, 2000);
+
+  // Dedicated lock heartbeat: refreshes the owned lock's timestamp on its own fast,
+  // steady cadence so a slow mainSyncLoop cycle (e.g. many zones under heavy load) never
+  // makes the lock *look* stale to a sibling tab. Only ever refreshes a lock this tab
+  // already owns — it never attempts to acquire the lock from here.
+  setInterval(() => {
+    if (ownsLocalTabLock) acquireLocalTabLock(true);
+  }, LOCAL_LOCK_HEARTBEAT_MS);
+
+  // Dedicated on-demand lane for Order Details, Notes, Courier Profiles & Searches.
+  // v10.50: 1000ms rather than 120ms. Each tick is a full Firebase REST round trip
+  // carrying the ID token in the URL, so 120ms meant ~30,000 of them an hour whether or
+  // not anything was queued. A tap now waits at most ~1s for the feeder to pick it up,
+  // against a detail fetch that already takes longer than that.
+  let isFastOnDemandRunning = false;
+  setInterval(async () => {
+    if (isFastOnDemandRunning || !ownsLocalTabLock || !readStoredAuthBridge()?.idToken) return;
+    isFastOnDemandRunning = true;
+    try {
+      await processOnDemandRequests();
+    } catch {} finally {
+      isFastOnDemandRunning = false;
+    }
+  }, FAST_ON_DEMAND_POLL_MS);
+})();
