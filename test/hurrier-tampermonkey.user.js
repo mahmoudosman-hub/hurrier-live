@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.54
-// @description  [v10.54] Zone name resolution, shipped switched off. Hurrier sends each order's zone as a name with no id, so the feeder now resolves that name against the zone list each dashboard publishes, counts what it would keep and drop, and filters only when config/zoneFilterMode says so. Default off: bundles are exactly v10.53.
+// @version      10.56
+// @description  [v10.56] Zone name resolution, dry run: config/zoneFilterMode ("off" | "resolve" | "order") decides whether an order that does not resolve to one of a session's own zones is published to that session. Absent or unreadable means "off", which is v10.53 behaviour. From this build the filter only drops an order that positively names a zone that is not the session's: orders with no zone data and orders whose zone name exists in two cities are kept and counted. Both legs of a split order stay together, and a session whose zone names cannot all be resolved is left untouched.
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.54";
+  const SCRIPT_VERSION = "10.56";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1468,6 +1468,15 @@
         if (ck) myNameCities.get(nk).add(ck);
       }
     }
+    // Does the catalog name EVERY zone this session has? A partial list would silently
+    // drop the zones it does not know, so it is only trusted when it is complete.
+    const catalogNamedIds = new Set(
+      catalog
+        .filter((z) => zoneNameKey(z?.name))
+        .map((z) => Number(z?.id))
+        .filter((n) => n > 0)
+    );
+    const catalogComplete = ids.every((id) => catalogNamedIds.has(id));
     let names = publishedNames;
     let source = publishedNames.length > 0 ? "session" : "none";
     if (names.length === 0) {
@@ -1478,10 +1487,10 @@
           if (nk && !fromCatalog.includes(nk)) fromCatalog.push(nk);
         }
       }
-      names = fromCatalog;
-      source = fromCatalog.length > 0 ? "catalog" : "none";
+      names = catalogComplete ? fromCatalog : [];
+      source = names.length > 0 ? "catalog" : "none";
     }
-    return { idSet, names, flags, nameCities, myNameCities, source };
+    return { idSet, names, flags, nameCities, myNameCities, source, catalogComplete };
   }
 
   // One place decides whether a record belongs to a session. The dry-run counters and the
@@ -1511,10 +1520,42 @@
       }
       return { keep: true, reason: "name" };
     }
-    if (ambiguous) return { keep: false, reason: "ambiguous" };
+    // v10.56: a name that exists in two cities is counted, not dropped. The dashboard
+    // ignores the city and shows these records, so dropping them here would hide an order
+    // his own board displays. Only a record that positively names a zone that is not his
+    // is ever dropped.
+    if (ambiguous) return { keep: true, reason: "ambiguous" };
     if (ids.length > 0) return { keep: false, reason: "foreignId" };
     if (names.length > 0) return { keep: false, reason: "nameNoMatch" };
-    return { keep: false, reason: "noZone" };
+    // v10.56: a record with no zone data at all cannot be placed on anyone, and the
+    // dashboard keeps it (matchesZoneFilter returns true when the item has no zone), so
+    // keeping it here is what makes the board and the feeder agree.
+    return { keep: true, reason: "noZone" };
+  }
+
+  // v10.56: a split order can put one leg in a zone of his and another leg in someone
+  // else's, and the three status lists are fetched and written independently — each PATCHes
+  // its own slice the moment it resolves, so waiting for all three would bring back the
+  // stale-heartbeat problem that made a second feeder declare an emergency takeover. Keep
+  // the verdicts across cycles instead: once any leg of an order resolves to his zone, the
+  // other legs of that order stay on the board too.
+  const ORDER_VERDICT_TTL_MS = 15 * 60 * 1000;
+  const ORDER_VERDICT_CAP = 20000;
+  const orderVerdicts = new Map();
+  function noteOrderVerdict(sessionId, orderKey, at) {
+    if (!orderKey) return;
+    if (orderVerdicts.size >= ORDER_VERDICT_CAP) orderVerdicts.clear();
+    orderVerdicts.set(`${sessionId}|${orderKey}`, at);
+  }
+  function hasOrderVerdict(sessionId, orderKey, at) {
+    if (!orderKey) return false;
+    const t = orderVerdicts.get(`${sessionId}|${orderKey}`);
+    return typeof t === "number" && at - t <= ORDER_VERDICT_TTL_MS;
+  }
+  function pruneOrderVerdicts(at) {
+    for (const [k, t] of orderVerdicts) {
+      if (at - t > ORDER_VERDICT_TTL_MS) orderVerdicts.delete(k);
+    }
   }
 
   // v10.53 behaviour, kept verbatim for mode "off": ids only, keep when the zone is unknown.
@@ -1544,6 +1585,7 @@
       nameMatchOnly: 0,
       resolvesToMyZone: 0,
       nameNoMatch: 0,
+      nameNoMatchMyCourier: 0,
       nameAmbiguousCity: 0,
       foreignById: 0,
       splitLegsPulledIn: 0,
@@ -1585,6 +1627,8 @@
         a.nameMatchOnly += 1;
       } else if (cls.reason === "nameNoMatch") {
         a.nameNoMatch += 1;
+        const nmCid = String(rec?.courier_id || "").trim();
+        if (nmCid && info.hisCourierIds && info.hisCourierIds.has(nmCid)) a.nameNoMatchMyCourier += 1;
       } else if (cls.reason === "ambiguous") {
         a.nameAmbiguousCity += 1;
       } else if (cls.reason === "foreignId") {
@@ -1625,6 +1669,9 @@
     a.zoneNameCount = info.ctx.names.length;
     a.zoneNameSource = info.ctx.source;
     a.zoneFilterMode = info.mode;
+    a.couriersKnown = info.hisCourierIds ? info.hisCourierIds.size : 0;
+    // What the strict rule would have dropped for being ambiguous between two cities.
+    a.strictWouldDropAmbiguous = a.nameAmbiguousCity;
     return { counts: a, lists };
   }
 
@@ -1935,17 +1982,27 @@
             const classes = compact.map((r) => classifyRecordZone(r, zoneCtx));
             const strictKeep = classes.map((c) => c.keep);
             const orderKeep = strictKeep.slice();
-            const keptOrderKeys = new Set();
+            // v10.56: same-status siblings plus any leg of the same order that resolved on
+            // another status list, this cycle or a recent one.
+            const verdictAt = Date.now();
+            pruneOrderVerdicts(verdictAt);
             compact.forEach((r, i) => {
-              if (!strictKeep[i]) return;
-              const k = recordOrderKey(r);
-              if (k) keptOrderKeys.add(k);
+              if (strictKeep[i]) noteOrderVerdict(sess.sessionId, recordOrderKey(r), verdictAt);
             });
             for (let i = 0; i < compact.length; i++) {
               if (strictKeep[i]) continue;
-              const k = recordOrderKey(compact[i]);
-              if (k && keptOrderKeys.has(k)) orderKeep[i] = true;
+              if (hasOrderVerdict(sess.sessionId, recordOrderKey(compact[i]), verdictAt)) {
+                orderKeep[i] = true;
+              }
             }
+            // v10.56: which couriers are his, so a name that failed to match can be traced
+            // to one of his own riders rather than to another captain's order.
+            const hisCourierIds = new Set(
+              (Array.isArray(cachedCouriersResult?.couriers) ? cachedCouriersResult.couriers : [])
+                .filter((c) => zoneCtx.idSet.has(Number(c?.starting_point_id)))
+                .map((c) => String(c?.id || c?.courier_id || "").trim())
+                .filter(Boolean)
+            );
             // Never filter on a name list we do not have: with no names from the session
             // and none in the catalog, the resolver is unusable and the filter falls back
             // to v10.53 behaviour, so a cold start can never empty a board.
@@ -1958,7 +2015,8 @@
               strictKeep,
               orderKeep,
               ctx: zoneCtx,
-              mode: zoneFilterMode
+              mode: zoneFilterMode,
+              hisCourierIds
             });
             const audit = auditRun.counts;
             audit.kept = sessRecords.length;
