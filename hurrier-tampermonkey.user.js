@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.40
-// @description  [v10.40] Fix: per-session header totals were the UNION of every open session's zones combined, not this session's own zones — a 2-zone session saw the grand total across all sessions
+// @version      10.49
+// @description  [v10.49] Bundle writes trimmed to what the dashboard reads: zoneStats filtered to each session's zones, one cycle timestamp instead of four, and the unread cycleStartedAt / declaredTotals / droppedByDelayCutoff / is_returning fields removed. No change to what the dashboard shows.
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.40";
+  const SCRIPT_VERSION = "10.49";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -455,7 +455,6 @@
     return {
       id: rec.id,
       is_primary: rec.is_primary,
-      is_returning: rec.is_returning,
       status: rec.status,
       capacity: rec.capacity,
       distance: rec.distance,
@@ -1404,6 +1403,13 @@
 
       let sessionsReadFailed = false;
       let sessionsReadErr = "";
+      // One timestamp for the whole cycle. It used to be Date.now() in each of the four
+      // PATCHes below, so the bundle's updatedAt changed four times per cycle and every
+      // listening dashboard was told about each one. One stamp per cycle carries the same
+      // meaning — the feeder is alive and this is the cycle it just finished — for a quarter
+      // of the writes.
+      const cycleStamp = Date.now();
+
       const [sessionsRaw, feedersRaw] = await Promise.all([
         firebaseReq("GET", "/active_sessions").catch((e) => {
           sessionsReadFailed = true;
@@ -1560,16 +1566,8 @@
         activeTab: s.activeTab || "Active"
       }));
 
-      // One-time, non-blocking cleanup of the old Completed Orders fields that pre-v10.35
-      // cycles used to PUT as part of the whole bundle. We now only PATCH the slices below,
-      // so old fields are never naturally overwritten — explicitly null them out instead.
-      for (const sess of targetSessions) {
-        firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
-          completedRecords: null,
-          completedSyncing: null,
-          completedLastSweepAt: null
-        }).catch(() => {});
-      }
+      // The Completed Orders bundle fields were removed in v10.35 and the dashboard no longer
+      // reads them, so there is nothing to null out here any more.
 
       // --- Concurrent fetch, progressive write ----------------------------------------
       // Active/Dispatched/Queued are fetched in parallel (see Promise.all below) so the
@@ -1623,18 +1621,14 @@
                     res.serverTotal * (sessRecords.length / Math.max(1, res.records.length))
                   );
             return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
-              sessionId: sess.sessionId,
               scriptVersion: SCRIPT_VERSION,
-              updatedAt: Date.now(),
-              cycleStartedAt: mainLoopStartedAt,
+              updatedAt: cycleStamp,
               cycleDurationMs: lastCompletedCycleDurationMs,
               [`tabRecords/${statusKey}`]: sessRecords,
               [`counts/${statusKey}`]: sessRecords.length,
               [`serverTotals/${statusKey}`]: sessTotal,
               [`fetchedTotals/${statusKey}`]: sessRecords.length,
-              [`declaredTotals/${statusKey}`]: res.declaredTotal ?? 0,
               [`dataIntegrity/${statusKey}`]: res.dataIntegrity || "complete",
-              [`droppedByDelayCutoff/${statusKey}`]: res.droppedByDelayCutoff || 0,
               activeViewers: activeViewersSummary
             })
               .then(() => true)
@@ -1699,14 +1693,27 @@
           const sessCouriers = couriersData.couriers.filter((c) =>
             zSet.has(Number(c.starting_point_id))
           );
+          // zoneStats used to go out whole: every starting point in every city, so each
+          // session carried the delay of zones it never displays. The dashboard filters this
+          // list to its own zones — by id, or by the name of one of its zones — so applying
+          // the same filter here sends exactly what it reads and nothing else.
+          const sessZoneNames = new Set(
+            couriersData.zoneStats
+              .filter((zs) => zSet.has(Number(zs.id)))
+              .map((zs) => String(zs.name || "").trim().toLowerCase())
+              .filter(Boolean)
+          );
+          const sessZoneStats = couriersData.zoneStats.filter(
+            (zs) =>
+              zSet.has(Number(zs.id)) ||
+              sessZoneNames.has(String(zs.name || "").trim().toLowerCase())
+          );
           return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, {
-            sessionId: sess.sessionId,
             scriptVersion: SCRIPT_VERSION,
-            updatedAt: Date.now(),
-            cycleStartedAt: mainLoopStartedAt,
+            updatedAt: cycleStamp,
             cycleDurationMs: lastCompletedCycleDurationMs,
             couriers: sessCouriers,
-            zoneStats: couriersData.zoneStats,
+            zoneStats: sessZoneStats,
             activeViewers: activeViewersSummary
           })
             .then(() => true)
