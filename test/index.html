@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.48 -->
+<!-- Hurrier Live Operations Dashboard v10.49 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.48</title>
+  <title>Hurrier Live Operations Dashboard v10.49</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,7 +38,7 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.48...
+      Loading Hurrier Live Operations Dashboard v10.49...
     </div>
   </div>
 
@@ -68,7 +68,7 @@ var _React = React,
   useMemo = _React.useMemo,
   useCallback = _React.useCallback,
   useRef = _React.useRef;
-var APP_VERSION = "10.48";
+var APP_VERSION = "10.49";
 var asyncClipboardAvailable = function asyncClipboardAvailable() {
   return typeof navigator !== "undefined" && !!navigator.clipboard && typeof navigator.clipboard.writeText === "function" && !!window.isSecureContext;
 };
@@ -2784,78 +2784,28 @@ function App() {
     setIsZoneSetupConfirmed(false);
   }, []);
 
-  // Instant Firebase Shared 2h Completed Archive Hydration on Login/Reload
-  useEffect(function () {
-    if (authState !== "authorized" || !isZoneSetupConfirmed || selectedZoneIds.length === 0) return;
-    var cancelled = false;
-    _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee10() {
-      var res, archiveObj, cutoff2h, rawList, mappedComp, _t0;
-      return _regenerator().w(function (_context11) {
-        while (1) switch (_context11.p = _context11.n) {
-          case 0:
-            _context11.p = 0;
-            _context11.n = 1;
-            return dbFetch("/config/shared_completed_archive");
-          case 1:
-            res = _context11.v;
-            if (!(!res.ok || cancelled)) {
-              _context11.n = 2;
-              break;
-            }
-            return _context11.a(2);
-          case 2:
-            _context11.n = 3;
-            return res.json();
-          case 3:
-            archiveObj = _context11.v;
-            if (archiveObj && _typeof(archiveObj) === "object" && !cancelled) {
-              cutoff2h = Date.now() - 2 * 3600 * 1000;
-              rawList = Object.values(archiveObj).filter(function (v) {
-                return v && _typeof(v) === "object";
-              });
-              if (rawList.length > 0) {
-                mappedComp = rawList.map(mapHurrierCompletedRecord).filter(function (item) {
-                  return !item.orderStatus.includes("cancel") && item.completedTimestamp >= cutoff2h;
-                });
-                setCompletedOrders(function (prev) {
-                  return prev.length > 0 ? prev : mappedComp;
-                });
-                setIsCompletedLoading(false);
-              }
-            }
-            _context11.n = 5;
-            break;
-          case 4:
-            _context11.p = 4;
-            _t0 = _context11.v;
-          case 5:
-            return _context11.a(2);
-        }
-      }, _callee10, null, [[0, 4]]);
-    }))();
-    return function () {
-      cancelled = true;
-    };
-  }, [authState, isZoneSetupConfirmed, selectedZoneIds, dbFetch]);
+  // The Completed Orders archive used to be hydrated here on login. Nothing writes
+  // /config/shared_completed_archive any more (the feeder stopped in v10.35 and the
+  // Completed tab was removed), so the fetch only cost a round trip on every load.
 
   // Send Live Session Heartbeat to Firebase (/active_sessions/{sessionId})
   useEffect(function () {
     if (authState !== "authorized" || !isZoneSetupConfirmed || selectedZoneIds.length === 0) return;
     var cancelled = false;
     var sendHeartbeat = /*#__PURE__*/function () {
-      var _sendHeartbeat = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee11() {
-        var _t1;
-        return _regenerator().w(function (_context12) {
-          while (1) switch (_context12.p = _context12.n) {
+      var _sendHeartbeat = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee10() {
+        var _t0;
+        return _regenerator().w(function (_context11) {
+          while (1) switch (_context11.p = _context11.n) {
             case 0:
               if (!cancelled) {
-                _context12.n = 1;
+                _context11.n = 1;
                 break;
               }
-              return _context12.a(2);
+              return _context11.a(2);
             case 1:
-              _context12.p = 1;
-              _context12.n = 2;
+              _context11.p = 1;
+              _context11.n = 2;
               return dbFetch("/active_sessions/".concat(encodeURIComponent(sessionId)), {
                 method: "PUT",
                 headers: {
@@ -2871,15 +2821,15 @@ function App() {
                 })
               });
             case 2:
-              _context12.n = 4;
+              _context11.n = 4;
               break;
             case 3:
-              _context12.p = 3;
-              _t1 = _context12.v;
+              _context11.p = 3;
+              _t0 = _context11.v;
             case 4:
-              return _context12.a(2);
+              return _context11.a(2);
           }
-        }, _callee11, null, [[1, 3]]);
+        }, _callee10, null, [[1, 3]]);
       }));
       function sendHeartbeat() {
         return _sendHeartbeat.apply(this, arguments);
@@ -2887,7 +2837,10 @@ function App() {
       return sendHeartbeat;
     }();
     sendHeartbeat();
-    var timer = setInterval(sendHeartbeat, 8000);
+    // 20 s rather than 8 s: the feeder treats a session as alive while its lastSeen is
+    // under 35 s old (userscript, activeSessions filter), so this is still three missed
+    // beats of headroom, for a third of the writes.
+    var timer = setInterval(sendHeartbeat, 20000);
     return function () {
       cancelled = true;
       clearInterval(timer);
@@ -2913,10 +2866,10 @@ function App() {
     }
     var mappedDeliveries = [];
     var tabRecs = bundle.tabRecords || {};
-    Object.entries(tabRecs).forEach(function (_ref37) {
-      var _ref38 = _slicedToArray(_ref37, 2),
-        tName = _ref38[0],
-        recs = _ref38[1];
+    Object.entries(tabRecs).forEach(function (_ref36) {
+      var _ref37 = _slicedToArray(_ref36, 2),
+        tName = _ref37[0],
+        recs = _ref37[1];
       if (Array.isArray(recs)) {
         recs.forEach(function (r, idx) {
           mappedDeliveries.push(_objectSpread(_objectSpread({}, mapHurrierDeliveryRecord(r, tName, idx)), {}, {
@@ -3027,7 +2980,7 @@ function App() {
   // On-demand Order Detail Fetching (Per-Order Queue + Fast 150ms Polling & Auto-Retry)
   var hoverPrefetchTimerRef = useRef(null);
   var requestOrderDetailsFromBridge = useCallback(/*#__PURE__*/function () {
-    var _ref39 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee13(orderItem) {
+    var _ref38 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee12(orderItem) {
       var _orderItem$raw20, _orderItem$raw21;
       var opts,
         code,
@@ -3056,17 +3009,17 @@ function App() {
         _loop2,
         _ret2,
         attempt,
-        _args15 = arguments,
-        _t10;
-      return _regenerator().w(function (_context15) {
-        while (1) switch (_context15.p = _context15.n) {
+        _args14 = arguments,
+        _t1;
+      return _regenerator().w(function (_context14) {
+        while (1) switch (_context14.p = _context14.n) {
           case 0:
-            opts = _args15.length > 1 && _args15[1] !== undefined ? _args15[1] : {};
+            opts = _args14.length > 1 && _args14[1] !== undefined ? _args14[1] : {};
             if (!(!(orderItem !== null && orderItem !== void 0 && orderItem.id) || orderItem.id === "-")) {
-              _context15.n = 1;
+              _context14.n = 1;
               break;
             }
-            return _context15.a(2);
+            return _context14.a(2);
           case 1:
             code = String(orderItem.id).trim();
             safeCodeKey = safeFbKey(code);
@@ -3077,7 +3030,7 @@ function App() {
               return false;
             } : _opts$isCancelled;
             if (!(!forceRefresh && orderDetailsCache[code])) {
-              _context15.n = 2;
+              _context14.n = 2;
               break;
             }
             memEntry = orderDetailsCache[code];
@@ -3086,17 +3039,17 @@ function App() {
               return Array.isArray(d === null || d === void 0 ? void 0 : d.transitions) && d.transitions.length > 0;
             });
             if (!(memHasTransitions || memEntry !== null && memEntry !== void 0 && memEntry.notFound)) {
-              _context15.n = 2;
+              _context14.n = 2;
               break;
             }
-            return _context15.a(2);
+            return _context14.a(2);
           case 2:
             sendOrderDetailRequest = /*#__PURE__*/function () {
-              var _sendOrderDetailRequest = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee12() {
-                return _regenerator().w(function (_context13) {
-                  while (1) switch (_context13.n) {
+              var _sendOrderDetailRequest = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee11() {
+                return _regenerator().w(function (_context12) {
+                  while (1) switch (_context12.n) {
                     case 0:
-                      _context13.n = 1;
+                      _context12.n = 1;
                       return dbFetch("/config/order_detail_reqs/".concat(encodeURIComponent(safeCodeKey)), {
                         method: "PUT",
                         headers: {
@@ -3112,36 +3065,36 @@ function App() {
                         })
                       });
                     case 1:
-                      return _context13.a(2);
+                      return _context12.a(2);
                   }
-                }, _callee12);
+                }, _callee11);
               }));
               function sendOrderDetailRequest() {
                 return _sendOrderDetailRequest.apply(this, arguments);
               }
               return sendOrderDetailRequest;
             }();
-            _context15.p = 3;
+            _context14.p = 3;
             cachedUpdatedAt = 0;
             hasCompleteTransitions = false;
             if (forceRefresh) {
-              _context15.n = 6;
+              _context14.n = 6;
               break;
             }
-            _context15.n = 4;
+            _context14.n = 4;
             return dbFetch("/order_details/".concat(encodeURIComponent(safeCodeKey)));
           case 4:
-            quickRes = _context15.v;
+            quickRes = _context14.v;
             if (!quickRes.ok) {
-              _context15.n = 6;
+              _context14.n = 6;
               break;
             }
-            _context15.n = 5;
+            _context14.n = 5;
             return quickRes.json();
           case 5:
-            quickData = _context15.v;
+            quickData = _context14.v;
             if (!(quickData && _typeof(quickData) === "object")) {
-              _context15.n = 6;
+              _context14.n = 6;
               break;
             }
             cachedUpdatedAt = Number(quickData.updatedAt || 0);
@@ -3157,64 +3110,64 @@ function App() {
               }
             }
             if (!(hasCompleteTransitions && (!keepPollingWhileOpen || Date.now() - cachedUpdatedAt < 15000))) {
-              _context15.n = 6;
+              _context14.n = 6;
               break;
             }
-            return _context15.a(2);
+            return _context14.a(2);
           case 6:
             if (!isCancelled()) {
-              _context15.n = 7;
+              _context14.n = 7;
               break;
             }
-            return _context15.a(2);
+            return _context14.a(2);
           case 7:
-            _context15.n = 8;
+            _context14.n = 8;
             return sendOrderDetailRequest();
           case 8:
             maxAttempts = keepPollingWhileOpen ? 120 : 18;
             _loop2 = /*#__PURE__*/_regenerator().m(function _loop2() {
               var res, data, _data$deliveries, newDList;
-              return _regenerator().w(function (_context14) {
-                while (1) switch (_context14.n) {
+              return _regenerator().w(function (_context13) {
+                while (1) switch (_context13.n) {
                   case 0:
                     if (!isCancelled()) {
-                      _context14.n = 1;
+                      _context13.n = 1;
                       break;
                     }
-                    return _context14.a(2, {
+                    return _context13.a(2, {
                       v: void 0
                     });
                   case 1:
-                    _context14.n = 2;
+                    _context13.n = 2;
                     return new Promise(function (r) {
                       return setTimeout(r, 150);
                     });
                   case 2:
                     if (!isCancelled()) {
-                      _context14.n = 3;
+                      _context13.n = 3;
                       break;
                     }
-                    return _context14.a(2, {
+                    return _context13.a(2, {
                       v: void 0
                     });
                   case 3:
                     if (keepPollingWhileOpen && attempt > 0 && attempt % 14 === 0) {
                       sendOrderDetailRequest()["catch"](function () {});
                     }
-                    _context14.n = 4;
+                    _context13.n = 4;
                     return dbFetch("/order_details/".concat(encodeURIComponent(safeCodeKey)));
                   case 4:
-                    res = _context14.v;
+                    res = _context13.v;
                     if (!res.ok) {
-                      _context14.n = 6;
+                      _context13.n = 6;
                       break;
                     }
-                    _context14.n = 5;
+                    _context13.n = 5;
                     return res.json();
                   case 5:
-                    data = _context14.v;
+                    data = _context13.v;
                     if (!(data && Number(data.updatedAt || 0) > cachedUpdatedAt && (data.detail || data.deliveries || data.notFound))) {
-                      _context14.n = 6;
+                      _context13.n = 6;
                       break;
                     }
                     if (!isCancelled()) {
@@ -3226,48 +3179,48 @@ function App() {
                     if (!(newDList.some(function (d) {
                       return Array.isArray(d === null || d === void 0 ? void 0 : d.transitions) && d.transitions.length > 0;
                     }) || data.notFound)) {
-                      _context14.n = 6;
+                      _context13.n = 6;
                       break;
                     }
-                    return _context14.a(2, {
+                    return _context13.a(2, {
                       v: void 0
                     });
                   case 6:
-                    return _context14.a(2);
+                    return _context13.a(2);
                 }
               }, _loop2);
             });
             attempt = 0;
           case 9:
             if (!(attempt < maxAttempts)) {
-              _context15.n = 12;
+              _context14.n = 12;
               break;
             }
-            return _context15.d(_regeneratorValues(_loop2()), 10);
+            return _context14.d(_regeneratorValues(_loop2()), 10);
           case 10:
-            _ret2 = _context15.v;
+            _ret2 = _context14.v;
             if (!_ret2) {
-              _context15.n = 11;
+              _context14.n = 11;
               break;
             }
-            return _context15.a(2, _ret2.v);
+            return _context14.a(2, _ret2.v);
           case 11:
             attempt++;
-            _context15.n = 9;
+            _context14.n = 9;
             break;
           case 12:
-            _context15.n = 14;
+            _context14.n = 14;
             break;
           case 13:
-            _context15.p = 13;
-            _t10 = _context15.v;
+            _context14.p = 13;
+            _t1 = _context14.v;
           case 14:
-            return _context15.a(2);
+            return _context14.a(2);
         }
-      }, _callee13, null, [[3, 13]]);
+      }, _callee12, null, [[3, 13]]);
     }));
     return function (_x8) {
-      return _ref39.apply(this, arguments);
+      return _ref38.apply(this, arguments);
     };
   }(), [orderDetailsCache, dbFetch]);
   useEffect(function () {
@@ -3306,26 +3259,26 @@ function App() {
 
   // Live Rider Search
   var triggerLiveRiderSearch = useCallback(/*#__PURE__*/function () {
-    var _ref40 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee14(rawQuery) {
+    var _ref39 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee13(rawQuery) {
       var q, reqId, attempt, res, data;
-      return _regenerator().w(function (_context16) {
-        while (1) switch (_context16.p = _context16.n) {
+      return _regenerator().w(function (_context15) {
+        while (1) switch (_context15.p = _context15.n) {
           case 0:
             q = String(rawQuery || "").trim();
             if (q) {
-              _context16.n = 1;
+              _context15.n = 1;
               break;
             }
-            return _context16.a(2);
+            return _context15.a(2);
           case 1:
             setRiderSearchReq({
               query: q,
               requestedAt: Date.now()
             });
             setIsRiderSearching(true);
-            _context16.p = 2;
+            _context15.p = 2;
             reqId = "rs_".concat(Date.now());
-            _context16.n = 3;
+            _context15.n = 3;
             return dbFetch("/config/rider_search_req", {
               method: "PUT",
               headers: {
@@ -3341,47 +3294,47 @@ function App() {
             attempt = 0;
           case 4:
             if (!(attempt < 10)) {
-              _context16.n = 9;
+              _context15.n = 9;
               break;
             }
-            _context16.n = 5;
+            _context15.n = 5;
             return new Promise(function (r) {
               return setTimeout(r, 700);
             });
           case 5:
-            _context16.n = 6;
+            _context15.n = 6;
             return dbFetch("/config/rider_search_res");
           case 6:
-            res = _context16.v;
+            res = _context15.v;
             if (!res.ok) {
-              _context16.n = 8;
+              _context15.n = 8;
               break;
             }
-            _context16.n = 7;
+            _context15.n = 7;
             return res.json();
           case 7:
-            data = _context16.v;
+            data = _context15.v;
             if (!(data && data.reqId === reqId)) {
-              _context16.n = 8;
+              _context15.n = 8;
               break;
             }
             setRiderSearchResults(Array.isArray(data.results) ? data.results : []);
-            return _context16.a(3, 9);
+            return _context15.a(3, 9);
           case 8:
             attempt++;
-            _context16.n = 4;
+            _context15.n = 4;
             break;
           case 9:
-            _context16.p = 9;
+            _context15.p = 9;
             setIsRiderSearching(false);
-            return _context16.f(9);
+            return _context15.f(9);
           case 10:
-            return _context16.a(2);
+            return _context15.a(2);
         }
-      }, _callee14, null, [[2,, 9, 10]]);
+      }, _callee13, null, [[2,, 9, 10]]);
     }));
     return function (_x9) {
-      return _ref40.apply(this, arguments);
+      return _ref39.apply(this, arguments);
     };
   }(), [dbFetch]);
 
@@ -3413,33 +3366,33 @@ function App() {
     }
   };
   var copyToClipboard = useCallback(/*#__PURE__*/function () {
-    var _ref41 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee15(key, text) {
-      var str, ok, _t11;
-      return _regenerator().w(function (_context17) {
-        while (1) switch (_context17.p = _context17.n) {
+    var _ref40 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee14(key, text) {
+      var str, ok, _t10;
+      return _regenerator().w(function (_context16) {
+        while (1) switch (_context16.p = _context16.n) {
           case 0:
             str = String(text || "");
             if (str) {
-              _context17.n = 1;
+              _context16.n = 1;
               break;
             }
-            return _context17.a(2, false);
+            return _context16.a(2, false);
           case 1:
             ok = false;
             if (!asyncClipboardAvailable()) {
-              _context17.n = 5;
+              _context16.n = 5;
               break;
             }
-            _context17.p = 2;
-            _context17.n = 3;
+            _context16.p = 2;
+            _context16.n = 3;
             return navigator.clipboard.writeText(str);
           case 3:
             ok = true;
-            _context17.n = 5;
+            _context16.n = 5;
             break;
           case 4:
-            _context17.p = 4;
-            _t11 = _context17.v;
+            _context16.p = 4;
+            _t10 = _context16.v;
             ok = false;
           case 5:
             if (!ok) ok = legacyCopyText(str);
@@ -3458,12 +3411,12 @@ function App() {
                 at: Date.now()
               });
             }
-            return _context17.a(2, ok);
+            return _context16.a(2, ok);
         }
-      }, _callee15, null, [[2, 4]]);
+      }, _callee14, null, [[2, 4]]);
     }));
     return function (_x0, _x1) {
-      return _ref41.apply(this, arguments);
+      return _ref40.apply(this, arguments);
     };
   }(), []);
 
@@ -3549,55 +3502,55 @@ function App() {
     return ltrLines(["\uD83D\uDCE6 ".concat(item.id), "\uD83C\uDFEA ".concat(item.vendor, " (VO #").concat(item.vo, ")"), "\uD83C\uDFCD\uFE0F ".concat(item.courier), "\uD83D\uDCF1 ".concat(phoneStr || "غير مسجل"), "\u23F0 Delay: ".concat(item.deadline), "\uD83D\uDCCD ".concat(item.status)]);
   }, []);
   var handleCopySingleFollowup = useCallback(/*#__PURE__*/function () {
-    var _ref42 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16(e, item) {
+    var _ref41 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee15(e, item) {
       var phone, _fetched$normalized, fetched, cObj;
-      return _regenerator().w(function (_context18) {
-        while (1) switch (_context18.n) {
+      return _regenerator().w(function (_context17) {
+        while (1) switch (_context17.n) {
           case 0:
             if (e) e.stopPropagation();
             if (hasValidAssignedRider(item)) {
-              _context18.n = 1;
+              _context17.n = 1;
               break;
             }
-            return _context18.a(2);
+            return _context17.a(2);
           case 1:
             setCopyingFollowupState("single:".concat(item.uid));
             phone = phoneFromKnownCouriers(item);
             if (!(!phone && item.courierId)) {
-              _context18.n = 3;
+              _context17.n = 3;
               break;
             }
-            _context18.n = 2;
+            _context17.n = 2;
             return withinLookupBudget(fetchCourierDetailsOnDemand(item.courierId, item.courier, false));
           case 2:
-            fetched = _context18.v;
+            fetched = _context17.v;
             cObj = unwrapCourierRecord(fetched);
             phone = normalizeText((fetched === null || fetched === void 0 || (_fetched$normalized = fetched.normalized) === null || _fetched$normalized === void 0 ? void 0 : _fetched$normalized.phone) || cObj.phone_number || cObj.mobile || cObj.phone || "");
           case 3:
-            _context18.n = 4;
+            _context17.n = 4;
             return copyToClipboard("followup:".concat(item.uid), formatFollowupBlock(item, phone));
           case 4:
             setCopyingFollowupState("");
           case 5:
-            return _context18.a(2);
+            return _context17.a(2);
         }
-      }, _callee16);
+      }, _callee15);
     }));
     return function (_x10, _x11) {
-      return _ref42.apply(this, arguments);
+      return _ref41.apply(this, arguments);
     };
   }(), [hasValidAssignedRider, phoneFromKnownCouriers, knownCouriersMeta, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]);
   var handleCopyBulkFollowup = useCallback(/*#__PURE__*/function () {
-    var _ref43 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee18(mode, itemsList) {
+    var _ref42 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17(mode, itemsList) {
       var phoneByUid, blocks, copied;
-      return _regenerator().w(function (_context20) {
-        while (1) switch (_context20.n) {
+      return _regenerator().w(function (_context19) {
+        while (1) switch (_context19.n) {
           case 0:
             if (!(!Array.isArray(itemsList) || itemsList.length === 0)) {
-              _context20.n = 1;
+              _context19.n = 1;
               break;
             }
-            return _context20.a(2);
+            return _context19.a(2);
           case 1:
             setCopyingFollowupState("loading:".concat(mode));
             // All the needed phone-number lookups are kicked off together instead of one
@@ -3609,54 +3562,54 @@ function App() {
             // that the tap's gesture is gone and the copy silently fails, so a phone that is
             // not back in time just prints as "غير مسجل", as it already does when unknown.
             phoneByUid = {};
-            _context20.n = 2;
+            _context19.n = 2;
             return withinLookupBudget(Promise.all(itemsList.map(/*#__PURE__*/function () {
-              var _ref44 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17(item) {
+              var _ref43 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16(item) {
                 var phone, _fetched$normalized2, fetched, cObj;
-                return _regenerator().w(function (_context19) {
-                  while (1) switch (_context19.n) {
+                return _regenerator().w(function (_context18) {
+                  while (1) switch (_context18.n) {
                     case 0:
                       phone = phoneFromKnownCouriers(item);
                       if (!(!phone && item.courierId)) {
-                        _context19.n = 2;
+                        _context18.n = 2;
                         break;
                       }
-                      _context19.n = 1;
+                      _context18.n = 1;
                       return fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
                     case 1:
-                      fetched = _context19.v;
+                      fetched = _context18.v;
                       cObj = unwrapCourierRecord(fetched);
                       phone = normalizeText((fetched === null || fetched === void 0 || (_fetched$normalized2 = fetched.normalized) === null || _fetched$normalized2 === void 0 ? void 0 : _fetched$normalized2.phone) || cObj.phone_number || cObj.mobile || cObj.phone || "");
                     case 2:
                       if (phone) phoneByUid[item.uid] = phone;
                     case 3:
-                      return _context19.a(2);
+                      return _context18.a(2);
                   }
-                }, _callee17);
+                }, _callee16);
               }));
               return function (_x14) {
-                return _ref44.apply(this, arguments);
+                return _ref43.apply(this, arguments);
               };
             }())));
           case 2:
             blocks = itemsList.map(function (item) {
               return formatFollowupBlock(item, phoneByUid[item.uid] || phoneFromKnownCouriers(item));
             });
-            _context20.n = 3;
+            _context19.n = 3;
             return copyToClipboard("bulk:".concat(mode), blocks.join("\n\n--------------------\n\n"));
           case 3:
-            copied = _context20.v;
+            copied = _context19.v;
             setCopyingFollowupState(copied ? "done:".concat(mode, ":").concat(itemsList.length) : "");
             if (copied) setTimeout(function () {
               return setCopyingFollowupState("");
             }, 2500);
           case 4:
-            return _context20.a(2);
+            return _context19.a(2);
         }
-      }, _callee18);
+      }, _callee17);
     }));
     return function (_x12, _x13) {
-      return _ref43.apply(this, arguments);
+      return _ref42.apply(this, arguments);
     };
   }(), [knownCouriersMeta, phoneFromKnownCouriers, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]);
 
@@ -3665,14 +3618,14 @@ function App() {
   // to that tab would only show an empty screen stuck "loading" forever. Left as a no-op
   // (rather than deleting every button that calls it) to avoid touching unrelated JSX.
   var handleJumpToCompletedOrderSearch = useCallback(function () {}, []);
-  var handleForceRefreshCompletedArchive = useCallback(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19() {
-    var _t12;
-    return _regenerator().w(function (_context21) {
-      while (1) switch (_context21.p = _context21.n) {
+  var handleForceRefreshCompletedArchive = useCallback(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee18() {
+    var _t11;
+    return _regenerator().w(function (_context20) {
+      while (1) switch (_context20.p = _context20.n) {
         case 0:
           setIsCompletedLoading(true);
-          _context21.p = 1;
-          _context21.n = 2;
+          _context20.p = 1;
+          _context20.n = 2;
           return dbFetch("/config/completed_force_sync_req", {
             method: "PUT",
             headers: {
@@ -3683,15 +3636,15 @@ function App() {
             })
           });
         case 2:
-          _context21.n = 4;
+          _context20.n = 4;
           break;
         case 3:
-          _context21.p = 3;
-          _t12 = _context21.v;
+          _context20.p = 3;
+          _t11 = _context20.v;
         case 4:
-          return _context21.a(2);
+          return _context20.a(2);
       }
-    }, _callee19, null, [[1, 3]]);
+    }, _callee18, null, [[1, 3]]);
   })), [dbFetch]);
   var handleResetCompletedFilter = useCallback(function () {
     setCompletedFilterMode("rolling");
@@ -3704,33 +3657,33 @@ function App() {
     setCompletedPage(1);
   }, []);
   var handleFetchCustomCompletedRange = useCallback(/*#__PURE__*/function () {
-    var _ref46 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee20(e) {
-      var fromMs, toMs, reqId, attempt, res, data, mapped, _t13;
-      return _regenerator().w(function (_context22) {
-        while (1) switch (_context22.p = _context22.n) {
+    var _ref45 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19(e) {
+      var fromMs, toMs, reqId, attempt, res, data, mapped, _t12;
+      return _regenerator().w(function (_context21) {
+        while (1) switch (_context21.p = _context21.n) {
           case 0:
             if (e) e.preventDefault();
             fromMs = parseCairoDateTimeToMs(customCompletedDate, customFromTime);
             toMs = parseCairoDateTimeToMs(customCompletedDate, customToTime) + 59999;
             if (!(!fromMs || !toMs || toMs < fromMs)) {
-              _context22.n = 1;
+              _context21.n = 1;
               break;
             }
             setCustomRangeMeta({
               label: "",
               error: "يرجى التأكد أن وقت (إلى) يأتي بعد وقت (من)."
             });
-            return _context22.a(2);
+            return _context21.a(2);
           case 1:
             if (!(toMs - fromMs > 2.5 * 3600 * 1000)) {
-              _context22.n = 2;
+              _context21.n = 2;
               break;
             }
             setCustomRangeMeta({
               label: "",
               error: "أقصى مدة للفترة المخصصة هي ساعتان ونصف لتخفيف الضغط على السيرفر."
             });
-            return _context22.a(2);
+            return _context21.a(2);
           case 2:
             reqId = "cr_".concat(Date.now());
             setIsCustomRangeLoading(true);
@@ -3739,8 +3692,8 @@ function App() {
               error: ""
             });
             setCompletedPage(1);
-            _context22.p = 3;
-            _context22.n = 4;
+            _context21.p = 3;
+            _context21.n = 4;
             return dbFetch("/config/completed_range_reqs/".concat(encodeURIComponent(sessionId)), {
               method: "PUT",
               headers: {
@@ -3760,56 +3713,56 @@ function App() {
             attempt = 0;
           case 5:
             if (!(attempt < 26)) {
-              _context22.n = 10;
+              _context21.n = 10;
               break;
             }
-            _context22.n = 6;
+            _context21.n = 6;
             return new Promise(function (r) {
               return setTimeout(r, 550);
             });
           case 6:
-            _context22.n = 7;
+            _context21.n = 7;
             return dbFetch("/session_bundles/comp_range_".concat(encodeURIComponent(sessionId)));
           case 7:
-            res = _context22.v;
+            res = _context21.v;
             if (!res.ok) {
-              _context22.n = 9;
+              _context21.n = 9;
               break;
             }
-            _context22.n = 8;
+            _context21.n = 8;
             return res.json();
           case 8:
-            data = _context22.v;
+            data = _context21.v;
             if (!(data && data.reqId === reqId)) {
-              _context22.n = 9;
+              _context21.n = 9;
               break;
             }
             mapped = (Array.isArray(data.records) ? data.records : []).map(mapHurrierCompletedRecord).filter(function (item) {
               return !item.orderStatus.includes("cancel");
             });
             setCustomRangeOrders(mapped);
-            return _context22.a(3, 10);
+            return _context21.a(3, 10);
           case 9:
             attempt++;
-            _context22.n = 5;
+            _context21.n = 5;
             break;
           case 10:
-            _context22.n = 12;
+            _context21.n = 12;
             break;
           case 11:
-            _context22.p = 11;
-            _t13 = _context22.v;
+            _context21.p = 11;
+            _t12 = _context21.v;
           case 12:
-            _context22.p = 12;
+            _context21.p = 12;
             setIsCustomRangeLoading(false);
-            return _context22.f(12);
+            return _context21.f(12);
           case 13:
-            return _context22.a(2);
+            return _context21.a(2);
         }
-      }, _callee20, null, [[3, 11, 12, 13]]);
+      }, _callee19, null, [[3, 11, 12, 13]]);
     }));
     return function (_x15) {
-      return _ref46.apply(this, arguments);
+      return _ref45.apply(this, arguments);
     };
   }(), [customCompletedDate, customFromTime, customToTime, sessionId, selectedZoneIds, dbFetch]);
   var matchesZoneFilter = useCallback(function (item) {
@@ -4062,10 +4015,10 @@ function App() {
       return;
     }
     var cancelled = false;
-    var timer = setTimeout(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee21() {
-      var reqAt, attempt, res, data, mappedItem, _t14;
-      return _regenerator().w(function (_context23) {
-        while (1) switch (_context23.p = _context23.n) {
+    var timer = setTimeout(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee20() {
+      var reqAt, attempt, res, data, mappedItem, _t13;
+      return _regenerator().w(function (_context22) {
+        while (1) switch (_context22.p = _context22.n) {
           case 0:
             setDirectCompletedLookup({
               query: cleanCode,
@@ -4073,9 +4026,9 @@ function App() {
               status: "",
               orderItem: null
             });
-            _context23.p = 1;
+            _context22.p = 1;
             reqAt = Date.now();
-            _context23.n = 2;
+            _context22.n = 2;
             return dbFetch("/config/completed_id_reqs/".concat(encodeURIComponent(safeLookupKey)), {
               method: "PUT",
               headers: {
@@ -4090,40 +4043,40 @@ function App() {
             attempt = 0;
           case 3:
             if (!(attempt < 15)) {
-              _context23.n = 10;
+              _context22.n = 10;
               break;
             }
             if (!cancelled) {
-              _context23.n = 4;
+              _context22.n = 4;
               break;
             }
-            return _context23.a(2);
+            return _context22.a(2);
           case 4:
-            _context23.n = 5;
+            _context22.n = 5;
             return new Promise(function (r) {
               return setTimeout(r, 500);
             });
           case 5:
             if (!cancelled) {
-              _context23.n = 6;
+              _context22.n = 6;
               break;
             }
-            return _context23.a(2);
+            return _context22.a(2);
           case 6:
-            _context23.n = 7;
+            _context22.n = 7;
             return dbFetch("/session_bundles/comp_id_".concat(encodeURIComponent(safeLookupKey)));
           case 7:
-            res = _context23.v;
+            res = _context22.v;
             if (!res.ok) {
-              _context23.n = 9;
+              _context22.n = 9;
               break;
             }
-            _context23.n = 8;
+            _context22.n = 8;
             return res.json();
           case 8:
-            data = _context23.v;
+            data = _context22.v;
             if (!(data && data.code === cleanCode && Number(data.updatedAt || 0) >= reqAt - 3000)) {
-              _context23.n = 9;
+              _context22.n = 9;
               break;
             }
             if (!data.found) {
@@ -4142,10 +4095,10 @@ function App() {
                 orderItem: mappedItem
               });
             }
-            return _context23.a(2);
+            return _context22.a(2);
           case 9:
             attempt++;
-            _context23.n = 3;
+            _context22.n = 3;
             break;
           case 10:
             if (!cancelled) {
@@ -4155,11 +4108,11 @@ function App() {
                 });
               });
             }
-            _context23.n = 12;
+            _context22.n = 12;
             break;
           case 11:
-            _context23.p = 11;
-            _t14 = _context23.v;
+            _context22.p = 11;
+            _t13 = _context22.v;
             if (!cancelled) {
               setDirectCompletedLookup(function (prev) {
                 return _objectSpread(_objectSpread({}, prev), {}, {
@@ -4168,9 +4121,9 @@ function App() {
               });
             }
           case 12:
-            return _context23.a(2);
+            return _context22.a(2);
         }
-      }, _callee21, null, [[1, 11]]);
+      }, _callee20, null, [[1, 11]]);
     })), 350);
     return function () {
       cancelled = true;
@@ -4250,9 +4203,9 @@ function App() {
     });
   }, [searchQuery, activeCouriersList]);
   var getZoneDelayInfo = useCallback(function (zoneId, zsObj) {
-    var _ref48, _zsObj$delay, _zsObj$zone_delay;
+    var _ref47, _zsObj$delay, _zsObj$zone_delay;
     var st = (zsObj === null || zsObj === void 0 ? void 0 : zsObj.stat) || {};
-    var spStatDelay = Math.round(Number((_ref48 = (_zsObj$delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.delay) !== null && _zsObj$delay !== void 0 ? _zsObj$delay : st.delay) !== null && _ref48 !== void 0 ? _ref48 : 0) * 10) / 10;
+    var spStatDelay = Math.round(Number((_ref47 = (_zsObj$delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.delay) !== null && _zsObj$delay !== void 0 ? _zsObj$delay : st.delay) !== null && _ref47 !== void 0 ? _ref47 : 0) * 10) / 10;
     var parentZoneDelay = Math.round(Number((_zsObj$zone_delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.zone_delay) !== null && _zsObj$zone_delay !== void 0 ? _zsObj$zone_delay : 0) * 10) / 10;
     var effectiveDelay = spStatDelay > 0 ? spStatDelay : parentZoneDelay;
     return {
@@ -5999,10 +5952,10 @@ function App() {
         });
       }
     });
-    Object.entries(knownCouriersMeta || {}).forEach(function (_ref49) {
-      var _ref50 = _slicedToArray(_ref49, 2),
-        cid = _ref50[0],
-        meta = _ref50[1];
+    Object.entries(knownCouriersMeta || {}).forEach(function (_ref48) {
+      var _ref49 = _slicedToArray(_ref48, 2),
+        cid = _ref49[0],
+        meta = _ref49[1];
       if (!meta) return;
       var mPhone = normalizePhoneDigits(meta.phone || "");
       var phoneMatch = qPhone.core10 && mPhone.core10 === qPhone.core10 || qPhone.rawDigits.length >= 7 && mPhone.rawDigits.includes(qPhone.rawDigits);
@@ -6050,7 +6003,7 @@ function App() {
         if (!clean) return;
         try {
           window.localStorage.setItem("hurrier_firebase_web_api_key", clean);
-        } catch (_unused20) {}
+        } catch (_unused19) {}
         setFirebaseApiKey(clean);
       },
       className: "space-y-3"
