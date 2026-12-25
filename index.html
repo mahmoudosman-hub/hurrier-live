@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.58 -->
+<!-- Hurrier Live Operations Dashboard v10.59 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.58</title>
+  <title>Hurrier Live Operations Dashboard v10.59</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,7 +38,7 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.58...
+      Loading Hurrier Live Operations Dashboard v10.59...
     </div>
   </div>
 
@@ -68,7 +68,7 @@ var _React = React,
   useMemo = _React.useMemo,
   useCallback = _React.useCallback,
   useRef = _React.useRef;
-var APP_VERSION = "10.58";
+var APP_VERSION = "10.59";
 var asyncClipboardAvailable = function asyncClipboardAvailable() {
   return typeof navigator !== "undefined" && !!navigator.clipboard && typeof navigator.clipboard.writeText === "function" && !!window.isSecureContext;
 };
@@ -1968,175 +1968,181 @@ function App() {
     _useState98 = _slicedToArray(_useState97, 2),
     knownCouriersMeta = _useState98[0],
     setKnownCouriersMeta = _useState98[1];
-  // v10.53 DIAGNOSTIC ONLY: the feeder's zone-audit counters, plus the shared rollup for
-  // every session it serves. Nothing on this board is filtered or counted by these.
+  // v10.59: phones the feeder publishes for riders who are holding one of this board's
+  // orders but whose own zone is not one of ours. Phone only, nothing else.
   var _useState99 = useState(null),
     _useState100 = _slicedToArray(_useState99, 2),
-    zoneAudit = _useState100[0],
-    setZoneAudit = _useState100[1];
+    courierPhoneStats = _useState100[0],
+    setCourierPhoneStats = _useState100[1];
+  // v10.53 DIAGNOSTIC ONLY: the feeder's zone-audit counters, plus the shared rollup for
+  // every session it serves. Nothing on this board is filtered or counted by these.
   var _useState101 = useState(null),
     _useState102 = _slicedToArray(_useState101, 2),
-    zoneAuditRollup = _useState102[0],
-    setZoneAuditRollup = _useState102[1];
-  var _useState103 = useState(false),
+    zoneAudit = _useState102[0],
+    setZoneAudit = _useState102[1];
+  var _useState103 = useState(null),
     _useState104 = _slicedToArray(_useState103, 2),
-    isZoneAuditOpen = _useState104[0],
-    setIsZoneAuditOpen = _useState104[1];
-  var _useState105 = useState([]),
+    zoneAuditRollup = _useState104[0],
+    setZoneAuditRollup = _useState104[1];
+  var _useState105 = useState(false),
     _useState106 = _slicedToArray(_useState105, 2),
-    activeViewersList = _useState106[0],
-    setActiveViewersList = _useState106[1];
-  var _useState107 = useState(false),
+    isZoneAuditOpen = _useState106[0],
+    setIsZoneAuditOpen = _useState106[1];
+  var _useState107 = useState([]),
     _useState108 = _slicedToArray(_useState107, 2),
-    isViewersPopoverOpen = _useState108[0],
-    setIsViewersPopoverOpen = _useState108[1];
-  var _useState109 = useState([]),
+    activeViewersList = _useState108[0],
+    setActiveViewersList = _useState108[1];
+  var _useState109 = useState(false),
     _useState110 = _slicedToArray(_useState109, 2),
-    dynamicZonesCatalog = _useState110[0],
-    setDynamicZonesCatalog = _useState110[1];
-  var _useState111 = useState("rolling"),
+    isViewersPopoverOpen = _useState110[0],
+    setIsViewersPopoverOpen = _useState110[1];
+  var _useState111 = useState([]),
     _useState112 = _slicedToArray(_useState111, 2),
-    completedFilterMode = _useState112[0],
-    setCompletedFilterMode = _useState112[1];
-  var _useState113 = useState(2),
+    dynamicZonesCatalog = _useState112[0],
+    setDynamicZonesCatalog = _useState112[1];
+  var _useState113 = useState("rolling"),
     _useState114 = _slicedToArray(_useState113, 2),
-    completedHoursWindow = _useState114[0],
-    setCompletedHoursWindow = _useState114[1];
-  var _useState115 = useState(0),
+    completedFilterMode = _useState114[0],
+    setCompletedFilterMode = _useState114[1];
+  var _useState115 = useState(2),
     _useState116 = _slicedToArray(_useState115, 2),
-    completedLastSweepAt = _useState116[0],
-    setCompletedLastSweepAt = _useState116[1];
-  var _useState117 = useState(function () {
+    completedHoursWindow = _useState116[0],
+    setCompletedHoursWindow = _useState116[1];
+  var _useState117 = useState(0),
+    _useState118 = _slicedToArray(_useState117, 2),
+    completedLastSweepAt = _useState118[0],
+    setCompletedLastSweepAt = _useState118[1];
+  var _useState119 = useState(function () {
       return getCairoTodayDateString();
     }),
-    _useState118 = _slicedToArray(_useState117, 2),
-    customCompletedDate = _useState118[0],
-    setCustomCompletedDate = _useState118[1];
-  var _useState119 = useState(function () {
+    _useState120 = _slicedToArray(_useState119, 2),
+    customCompletedDate = _useState120[0],
+    setCustomCompletedDate = _useState120[1];
+  var _useState121 = useState(function () {
       return getCairoTimeHHMM(-30);
     }),
-    _useState120 = _slicedToArray(_useState119, 2),
-    customFromTime = _useState120[0],
-    setCustomFromTime = _useState120[1];
-  var _useState121 = useState(function () {
+    _useState122 = _slicedToArray(_useState121, 2),
+    customFromTime = _useState122[0],
+    setCustomFromTime = _useState122[1];
+  var _useState123 = useState(function () {
       return getCairoTimeHHMM(0);
     }),
-    _useState122 = _slicedToArray(_useState121, 2),
-    customToTime = _useState122[0],
-    setCustomToTime = _useState122[1];
-  var _useState123 = useState([]),
     _useState124 = _slicedToArray(_useState123, 2),
-    customRangeOrders = _useState124[0],
-    setCustomRangeOrders = _useState124[1];
-  var _useState125 = useState(false),
+    customToTime = _useState124[0],
+    setCustomToTime = _useState124[1];
+  var _useState125 = useState([]),
     _useState126 = _slicedToArray(_useState125, 2),
-    isCustomRangeLoading = _useState126[0],
-    setIsCustomRangeLoading = _useState126[1];
-  var _useState127 = useState(null),
+    customRangeOrders = _useState126[0],
+    setCustomRangeOrders = _useState126[1];
+  var _useState127 = useState(false),
     _useState128 = _slicedToArray(_useState127, 2),
-    customRangeMeta = _useState128[0],
-    setCustomRangeMeta = _useState128[1];
-  var _useState129 = useState({
+    isCustomRangeLoading = _useState128[0],
+    setIsCustomRangeLoading = _useState128[1];
+  var _useState129 = useState(null),
+    _useState130 = _slicedToArray(_useState129, 2),
+    customRangeMeta = _useState130[0],
+    setCustomRangeMeta = _useState130[1];
+  var _useState131 = useState({
       query: "",
       loading: false,
       status: "",
       orderItem: null
     }),
-    _useState130 = _slicedToArray(_useState129, 2),
-    directCompletedLookup = _useState130[0],
-    setDirectCompletedLookup = _useState130[1];
-  var _useState131 = useState(false),
     _useState132 = _slicedToArray(_useState131, 2),
-    completedSortAsc = _useState132[0],
-    setCompletedSortAsc = _useState132[1];
-  var _useState133 = useState("All Cities"),
+    directCompletedLookup = _useState132[0],
+    setDirectCompletedLookup = _useState132[1];
+  var _useState133 = useState(false),
     _useState134 = _slicedToArray(_useState133, 2),
-    completedCityFilter = _useState134[0],
-    setCompletedCityFilter = _useState134[1];
-  var _useState135 = useState("SELECTED_ZONES"),
+    completedSortAsc = _useState134[0],
+    setCompletedSortAsc = _useState134[1];
+  var _useState135 = useState("All Cities"),
     _useState136 = _slicedToArray(_useState135, 2),
-    completedZoneFilter = _useState136[0],
-    setCompletedZoneFilter = _useState136[1];
-  var _useState137 = useState(""),
+    completedCityFilter = _useState136[0],
+    setCompletedCityFilter = _useState136[1];
+  var _useState137 = useState("SELECTED_ZONES"),
     _useState138 = _slicedToArray(_useState137, 2),
-    completedSearchQuery = _useState138[0],
-    setCompletedSearchQuery = _useState138[1];
-  var completedSearchAnchorRef = useRef(0);
-  var _useState139 = useState(1),
+    completedZoneFilter = _useState138[0],
+    setCompletedZoneFilter = _useState138[1];
+  var _useState139 = useState(""),
     _useState140 = _slicedToArray(_useState139, 2),
-    completedPage = _useState140[0],
-    setCompletedPage = _useState140[1];
-  var _useState141 = useState(""),
+    completedSearchQuery = _useState140[0],
+    setCompletedSearchQuery = _useState140[1];
+  var completedSearchAnchorRef = useRef(0);
+  var _useState141 = useState(1),
     _useState142 = _slicedToArray(_useState141, 2),
-    completedJumpPage = _useState142[0],
-    setCompletedJumpPage = _useState142[1];
-  var _useState143 = useState(false),
+    completedPage = _useState142[0],
+    setCompletedPage = _useState142[1];
+  var _useState143 = useState(""),
     _useState144 = _slicedToArray(_useState143, 2),
-    isCompletedLoading = _useState144[0],
-    setIsCompletedLoading = _useState144[1];
-  var _useState145 = useState(null),
+    completedJumpPage = _useState144[0],
+    setCompletedJumpPage = _useState144[1];
+  var _useState145 = useState(false),
     _useState146 = _slicedToArray(_useState145, 2),
-    selectedOrder = _useState146[0],
-    setSelectedOrder = _useState146[1];
-  var _useState147 = useState("Deliveries"),
+    isCompletedLoading = _useState146[0],
+    setIsCompletedLoading = _useState146[1];
+  var _useState147 = useState(null),
     _useState148 = _slicedToArray(_useState147, 2),
-    detailModalTab = _useState148[0],
-    setDetailModalTab = _useState148[1];
-  var _useState149 = useState(false),
+    selectedOrder = _useState148[0],
+    setSelectedOrder = _useState148[1];
+  var _useState149 = useState("Deliveries"),
     _useState150 = _slicedToArray(_useState149, 2),
-    isMoreDetailsOpen = _useState150[0],
-    setIsMoreDetailsOpen = _useState150[1];
-  var _useState151 = useState({}),
+    detailModalTab = _useState150[0],
+    setDetailModalTab = _useState150[1];
+  var _useState151 = useState(false),
     _useState152 = _slicedToArray(_useState151, 2),
-    orderDetailsCache = _useState152[0],
-    setOrderDetailsCache = _useState152[1];
-  var _useState153 = useState(null),
+    isMoreDetailsOpen = _useState152[0],
+    setIsMoreDetailsOpen = _useState152[1];
+  var _useState153 = useState({}),
     _useState154 = _slicedToArray(_useState153, 2),
-    selectedCourier = _useState154[0],
-    setSelectedCourier = _useState154[1];
-  var _useState155 = useState({}),
+    orderDetailsCache = _useState154[0],
+    setOrderDetailsCache = _useState154[1];
+  var _useState155 = useState(null),
     _useState156 = _slicedToArray(_useState155, 2),
-    courierDetailsCache = _useState156[0],
-    setCourierDetailsCache = _useState156[1];
-  var _useState157 = useState(false),
+    selectedCourier = _useState156[0],
+    setSelectedCourier = _useState156[1];
+  var _useState157 = useState({}),
     _useState158 = _slicedToArray(_useState157, 2),
-    isCourierModalRefreshing = _useState158[0],
-    setIsCourierModalRefreshing = _useState158[1];
-  var _useState159 = useState(function () {
+    courierDetailsCache = _useState158[0],
+    setCourierDetailsCache = _useState158[1];
+  var _useState159 = useState(false),
+    _useState160 = _slicedToArray(_useState159, 2),
+    isCourierModalRefreshing = _useState160[0],
+    setIsCourierModalRefreshing = _useState160[1];
+  var _useState161 = useState(function () {
       return new Set();
     }),
-    _useState160 = _slicedToArray(_useState159, 2),
-    selectedOrderUids = _useState160[0],
-    setSelectedOrderUids = _useState160[1];
-  var _useState161 = useState(""),
     _useState162 = _slicedToArray(_useState161, 2),
-    copyingFollowupState = _useState162[0],
-    setCopyingFollowupState = _useState162[1];
+    selectedOrderUids = _useState162[0],
+    setSelectedOrderUids = _useState162[1];
   var _useState163 = useState(""),
     _useState164 = _slicedToArray(_useState163, 2),
-    copiedText = _useState164[0],
-    setCopiedText = _useState164[1];
-  // Set when a copy is refused by the browser, so the text can still be copied by hand.
-  var _useState165 = useState(null),
+    copyingFollowupState = _useState164[0],
+    setCopyingFollowupState = _useState164[1];
+  var _useState165 = useState(""),
     _useState166 = _slicedToArray(_useState165, 2),
-    copyFailure = _useState166[0],
-    setCopyFailure = _useState166[1];
+    copiedText = _useState166[0],
+    setCopiedText = _useState166[1];
+  // Set when a copy is refused by the browser, so the text can still be copied by hand.
+  var _useState167 = useState(null),
+    _useState168 = _slicedToArray(_useState167, 2),
+    copyFailure = _useState168[0],
+    setCopyFailure = _useState168[1];
   var copyFailureRef = useRef(null);
   // Couriers whose phone number has already been requested, so ticking several orders
   // does not fire the same lookup over and over.
   var phonePrefetchRef = useRef(new Set());
-  var _useState167 = useState(null),
-    _useState168 = _slicedToArray(_useState167, 2),
-    riderSearchReq = _useState168[0],
-    setRiderSearchReq = _useState168[1];
-  var _useState169 = useState([]),
+  var _useState169 = useState(null),
     _useState170 = _slicedToArray(_useState169, 2),
-    riderSearchResults = _useState170[0],
-    setRiderSearchResults = _useState170[1];
-  var _useState171 = useState(false),
+    riderSearchReq = _useState170[0],
+    setRiderSearchReq = _useState170[1];
+  var _useState171 = useState([]),
     _useState172 = _slicedToArray(_useState171, 2),
-    isRiderSearching = _useState172[0],
-    setIsRiderSearching = _useState172[1];
+    riderSearchResults = _useState172[0],
+    setRiderSearchResults = _useState172[1];
+  var _useState173 = useState(false),
+    _useState174 = _slicedToArray(_useState173, 2),
+    isRiderSearching = _useState174[0],
+    setIsRiderSearching = _useState174[1];
   var sessionIdRef = useRef(function () {
     try {
       var sid = window.sessionStorage.getItem("hurrier_session_id");
@@ -2991,6 +2997,27 @@ function App() {
     setIsCompletedLoading(Boolean(bundle.completedSyncing));
     if (bundle.completedLastSweepAt) {
       setCompletedLastSweepAt(Number(bundle.completedLastSweepAt));
+    }
+    if (bundle.courierPhoneStats && _typeof(bundle.courierPhoneStats) === "object") {
+      setCourierPhoneStats(bundle.courierPhoneStats);
+    }
+    if (bundle.courierPhones && _typeof(bundle.courierPhones) === "object") {
+      var phonesIn = bundle.courierPhones;
+      setKnownCouriersMeta(function (prev) {
+        var changed = false;
+        var next = _objectSpread({}, prev);
+        Object.keys(phonesIn).forEach(function (cid) {
+          var p = normalizeText(phonesIn[cid] || "");
+          if (!cid || !p) return;
+          if (next[cid] && next[cid].phone === p) return;
+          next[cid] = Object.assign({}, next[cid] || {}, {
+            courierId: cid,
+            phone: p
+          });
+          changed = true;
+        });
+        return changed ? next : prev;
+      });
     }
     if (Array.isArray(bundle.couriers)) {
       setActiveCouriersList(bundle.couriers);
@@ -8109,6 +8136,19 @@ function App() {
         color: "#64748b"
       }
     }, "Compared against the zone names you selected:", " ", (zoneAudit && zoneAudit.Active && zoneAudit.Active.selectedNames || []).join(", ") || "(none known)", " \u2014 read from ", zoneAudit && zoneAudit.Active && zoneAudit.Active.selectedNamesSource || "nothing", "."), /*#__PURE__*/React.createElement("div", {
+      style: capStyle
+    }, "Rider phones for orders on this board"), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 11,
+        color: "#334155",
+        lineHeight: 1.7
+      }
+    }, "Riders holding one of this board's orders: ", num(courierPhoneStats && courierPhoneStats.assigned || 0), /*#__PURE__*/React.createElement("br", null), "Already in your zone courier list: ", num(courierPhoneStats && courierPhoneStats.inSlice || 0), /*#__PURE__*/React.createElement("br", null), "Phones published for the rest: ", num(courierPhoneStats && courierPhoneStats.published || 0), " (added this cycle:", " ", num(courierPhoneStats && courierPhoneStats.added || 0), ")", /*#__PURE__*/React.createElement("br", null), "Still to fetch: ", num(courierPhoneStats && courierPhoneStats.pending || 0), " \xB7 waiting out a retry:", " ", num(courierPhoneStats && courierPhoneStats.cooling || 0)), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 10,
+        color: "#64748b"
+      }
+    }, "A rider from another zone who is holding your order has no number on the board because the feeder only used to publish riders whose own zone is yours. From v10.59 their phone is published too \u2014 the number only, nothing else about them. \"Waiting out a retry\" are riders whose record came back without a number; they are asked again after ten minutes."), /*#__PURE__*/React.createElement("div", {
       style: capStyle
     }, "Kept only by the family rule"), /*#__PURE__*/React.createElement("table", {
       style: tableStyle
