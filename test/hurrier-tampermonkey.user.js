@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.56
-// @description  [v10.56] Zone name resolution, dry run: config/zoneFilterMode ("off" | "resolve" | "order") decides whether an order that does not resolve to one of a session's own zones is published to that session. Absent or unreadable means "off", which is v10.53 behaviour. From this build the filter only drops an order that positively names a zone that is not the session's: orders with no zone data and orders whose zone name exists in two cities are kept and counted. Both legs of a split order stay together, and a session whose zone names cannot all be resolved is left untouched.
+// @version      10.58
+// @description  [v10.57] Zone name resolution ON: an order that does not resolve to one of a session's own zones is not published to that session. The filter drops only an order that positively names a zone that is not the session's: orders with no zone data, and orders whose zone name exists in two cities, are kept and counted. Both legs of a split order stay together, and a session whose zone names cannot all be resolved is left untouched. config/zoneFilterMode "off" restores v10.53 behaviour, "resolve" drops the cross-status leg pairing.
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.56";
+  const SCRIPT_VERSION = "10.58";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1393,7 +1393,7 @@
   //
   // Nothing here filters unless config/zoneFilterMode says resolve or order.
   // ---------------------------------------------------------------------------------------
-  let zoneFilterMode = "off";
+  let zoneFilterMode = "order";
   const ZONE_FILTER_MODES = ["off", "resolve", "order"];
 
   function stripSpSuffix(v) {
@@ -1490,7 +1490,39 @@
       names = catalogComplete ? fromCatalog : [];
       source = names.length > 0 ? "catalog" : "none";
     }
-    return { idSet, names, flags, nameCities, myNameCities, source, catalogComplete };
+    // v10.58: which zone names did he actually select? The published list can carry a
+    // synthetic entry ("manial" is appended by the dashboard whenever any Manial-family id
+    // is selected), so it cannot answer "is this order in one of MY zones". Prefer the
+    // dashboard's own selected-name list, then the catalog for his ids, and only then the
+    // published list.
+    const fromSession = Array.isArray(sess?.zoneNamesSelected)
+      ? sess.zoneNamesSelected.map(zoneNameKey).filter(Boolean)
+      : [];
+    let selectedNames = Array.from(new Set(fromSession));
+    let selectedNamesSource = "session";
+    if (selectedNames.length === 0) {
+      selectedNames = Array.from(
+        new Set(
+          catalog
+            .filter((z) => idSet.has(Number(z?.id)))
+            .map((z) => zoneNameKey(z?.name))
+            .filter(Boolean)
+        )
+      );
+      selectedNamesSource = selectedNames.length > 0 ? "catalog" : "published";
+    }
+    if (selectedNames.length === 0) selectedNames = publishedNames;
+    return {
+      idSet,
+      names,
+      flags,
+      nameCities,
+      myNameCities,
+      source,
+      catalogComplete,
+      selectedNames,
+      selectedNamesSource
+    };
   }
 
   // One place decides whether a record belongs to a session. The dry-run counters and the
@@ -1558,6 +1590,26 @@
     }
   }
 
+  // v10.58: a record is "family only" when it sits on the board solely because of the
+  // contains/startsWith rule above and exact matching would have dropped it. This is
+  // counted, never used to filter, so this build behaves exactly like 10.57.
+  function familyOnlyZoneName(rec, ctx) {
+    if (!ctx || !ctx.names || ctx.names.length === 0) return "";
+    if (!ctx.flags.manial && !ctx.flags.tahrir) return "";
+    const names = recordZoneNames(rec);
+    if (names.length === 0) return "";
+    let family = "";
+    for (const nk of names) {
+      const exact = ctx.names.some((sz) => nk === sz || stripSpSuffix(nk) === stripSpSuffix(sz));
+      if (exact) return "";
+      if (!family) {
+        if (ctx.flags.manial && nk.includes("manial")) family = nk;
+        else if (ctx.flags.tahrir && nk.startsWith("tahrir")) family = nk;
+      }
+    }
+    return family;
+  }
+
   // v10.53 behaviour, kept verbatim for mode "off": ids only, keep when the zone is unknown.
   function filterRecordByZones(rec, targetZoneIds) {
     if (!Array.isArray(targetZoneIds) || targetZoneIds.length === 0) return true;
@@ -1589,6 +1641,11 @@
       nameAmbiguousCity: 0,
       foreignById: 0,
       splitLegsPulledIn: 0,
+      familyOnlyKept: 0,
+      familyOnlyNames: {},
+      keptNameCounts: {},
+      keptInsideSelection: 0,
+      keptOutsideSelection: 0,
       projectedKept: 0,
       projectedDropped: 0,
       droppedLooksReal: 0,
@@ -1639,6 +1696,23 @@
       if (cls.reason === "nameNoMatch" || cls.reason === "ambiguous") {
         if (rid(rec)) lists.idless.push(rid(rec));
       }
+      // v10.58 counter: kept, but only because of the family rule. Broken out per zone
+      // name so the panel shows which siblings are really on the board.
+      if (cls.keep) {
+        const uniqNames = Array.from(new Set(recordZoneNames(rec)));
+        for (const nm of uniqNames) a.keptNameCounts[nm] = (a.keptNameCounts[nm] || 0) + 1;
+        const sel = info.ctx.selectedNames || [];
+        const inside = uniqNames.some((nk) =>
+          sel.some((sz) => nk === sz || stripSpSuffix(nk) === stripSpSuffix(sz))
+        );
+        if (inside) a.keptInsideSelection += 1;
+        else a.keptOutsideSelection += 1;
+        const famOnly = familyOnlyZoneName(rec, info.ctx);
+        if (famOnly) {
+          a.familyOnlyKept += 1;
+          a.familyOnlyNames[famOnly] = (a.familyOnlyNames[famOnly] || 0) + 1;
+        }
+      }
       if (info.orderKeep[i]) {
         a.projectedKept += 1;
         if (!info.strictKeep[i]) a.splitLegsPulledIn += 1;
@@ -1670,6 +1744,8 @@
     a.zoneNameSource = info.ctx.source;
     a.zoneFilterMode = info.mode;
     a.couriersKnown = info.hisCourierIds ? info.hisCourierIds.size : 0;
+    a.selectedNames = info.ctx.selectedNames || [];
+    a.selectedNamesSource = info.ctx.selectedNamesSource || "";
     // What the strict rule would have dropped for being ambiguous between two cities.
     a.strictWouldDropAmbiguous = a.nameAmbiguousCity;
     return { counts: a, lists };
@@ -2220,9 +2296,9 @@
         )
           .trim()
           .toLowerCase();
-        zoneFilterMode = ZONE_FILTER_MODES.includes(wanted) ? wanted : "off";
+        zoneFilterMode = ZONE_FILTER_MODES.includes(wanted) ? wanted : "order";
       } catch {
-        zoneFilterMode = "off";
+        zoneFilterMode = "order";
       }
 
       const publishSlowStatuses = completedCycleCount % SLOW_STATUS_WRITE_EVERY_N_CYCLES === 0;
