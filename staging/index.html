@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>STAGING · Hurrier detail status fix (v11.4)</title>
+  <title>STAGING · Hurrier 11.5 fixes (detail status, clear selection)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -517,7 +517,7 @@ var _React = React,
   useMemo = _React.useMemo,
   useCallback = _React.useCallback,
   useRef = _React.useRef;
-var APP_VERSION = "11.4";
+var APP_VERSION = "11.5";
 var asyncClipboardAvailable = function asyncClipboardAvailable() {
   return typeof navigator !== "undefined" && !!navigator.clipboard && typeof navigator.clipboard.writeText === "function" && !!window.isSecureContext;
 };
@@ -1804,6 +1804,23 @@ function mapHurrierDeliveryRecord(rec, tabName, idx) {
 // The delivery a row belongs to is the one its record came from: the row item
 // carries deliveryId (the record's id). Falls back to the live leg - the one
 // that is neither completed nor cancelled - and then to the last delivery.
+// What the selected set should be after a bulk copy. Cleared only once the copy
+// has actually landed, and only for the "selected" copy: the delayed list is not
+// the selection, and a failed clipboard write has to leave the selection intact
+// so the copy can be retried without picking the orders again.
+function selectionAfterBulkCopy(mode, copied, currentSelection) {
+  if (!copied || mode !== "selected") return currentSelection;
+  return new Set();
+}
+// The select-all checkbox reads this, so clearing the selection unchecks it in
+// the same render. There is no second select-all flag to keep in step.
+function allPageSelectedFrom(pageSelectableItems, selection) {
+  if (!Array.isArray(pageSelectableItems) || pageSelectableItems.length === 0) return false;
+  for (var i = 0; i < pageSelectableItems.length; i++) {
+    if (!selection || !selection.has(pageSelectableItems[i].uid)) return false;
+  }
+  return true;
+}
 function pickHeadlineDelivery(deliveries, orderItem) {
   if (!Array.isArray(deliveries) || deliveries.length === 0) return null;
   var want = String(orderItem && (orderItem.deliveryId || (orderItem.raw && orderItem.raw.id)) || "").trim();
@@ -4234,6 +4251,9 @@ function App() {
           case 3:
             copied = _context20.v;
             setCopyingFollowupState(copied ? "done:".concat(mode, ":").concat(itemsList.length) : "");
+            setSelectedOrderUids(function (prev) {
+              return selectionAfterBulkCopy(mode, copied, prev);
+            });
             if (copied) setTimeout(function () {
               return setCopyingFollowupState("");
             }, 2500);
@@ -5864,9 +5884,7 @@ function App() {
       return selectedOrderUids.has(d.uid) && hasValidAssignedRider(d);
     });
     var pageSelectableItems = paginatedDeliveries.filter(hasValidAssignedRider);
-    var allPageSelected = pageSelectableItems.length > 0 && pageSelectableItems.every(function (d) {
-      return selectedOrderUids.has(d.uid);
-    });
+    var allPageSelected = allPageSelectedFrom(pageSelectableItems, selectedOrderUids);
     var quickFilters = [{
       id: "All",
       label: "All (".concat(categoryFacetBase.length, ")")
