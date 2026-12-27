@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>STAGING · Hurrier 11.6 (detail status, clear selection, copy notice)</title>
+  <title>STAGING · Hurrier 11.6 (detail status, clear selection, copy notice, delayed-first order)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -1812,6 +1812,37 @@ function mapHurrierDeliveryRecord(rec, tabName, idx) {
 // successful copy of the selection gets a confirmation, and it is its own state
 // so it survives the selection clearing underneath it - the button that used to
 // carry this message disappears with the selection, which is why he never saw it.
+// The board's row order. "hurrier_order" is Hurrier's own default list order:
+// most delayed first, which is deadline ascending, with anything that has no
+// deadline at the end. The order the rows arrive in cannot be used for it any
+// more - under the parts shape the feeder's per-order sequence only refreshes
+// when a part is rewritten, so arrival order is arbitrary and the list came out
+// in no useful order at all.
+function sortDeliveriesForMode(mode, list, nowMs) {
+  var arr = Array.isArray(list) ? list.slice() : [];
+  if (mode === "live_first") {
+    var recentCutoff = Number(nowMs || Date.now()) - 18 * 3600 * 1000;
+    return arr.sort(function (a, b) {
+      var aRecent = a.placedMs >= recentCutoff ? 1 : 0;
+      var bRecent = b.placedMs >= recentCutoff ? 1 : 0;
+      if (aRecent !== bRecent) return bRecent - aRecent;
+      return (a.deadlineMs || 0) - (b.deadlineMs || 0);
+    });
+  }
+  return arr.sort(function (a, b) {
+    var ad = a && a.deadlineMs !== undefined && a.deadlineMs !== null ? Number(a.deadlineMs) : Number.MAX_SAFE_INTEGER;
+    var bd = b && b.deadlineMs !== undefined && b.deadlineMs !== null ? Number(b.deadlineMs) : Number.MAX_SAFE_INTEGER;
+    if (ad !== bd) return ad - bd;
+    var ak = String((a && (a.uid || a.id)) || "");
+    var bk = String((b && (b.uid || b.id)) || "");
+    return ak < bk ? -1 : ak > bk ? 1 : 0;
+  });
+}
+// What the sort control says it is showing. The label always names the order in
+// force, so the active one is visible without opening anything.
+function sortModeLabel(mode) {
+  return mode === "hurrier_order" ? "Order: Hurrier Default" : "Order: Live Today First";
+}
 function bulkCopyNoticeFor(mode, copied, count) {
   if (!copied || mode !== "selected") return "";
   var n = Number(count || 0);
@@ -4570,16 +4601,7 @@ function App() {
       var userIdMatched = cleanDigits.length >= 3 && cUserId && cUserId.includes(cleanDigits);
       return String(d.id || "").toLowerCase().includes(q) || String(d.orderCode || "").toLowerCase().includes(q) || String(d.vo || "").toLowerCase().includes(q) || String(d.vendor || "").toLowerCase().includes(q) || String(d.courier || "").toLowerCase().includes(q) || String(d.courierId || "").toLowerCase().includes(q) || String(d.zone || "").toLowerCase().includes(q) || phoneMatched || userIdMatched;
     });
-    if (orderSortMode === "live_first") {
-      var recentCutoff = Date.now() - 18 * 3600 * 1000;
-      return _toConsumableArray(list).sort(function (a, b) {
-        var aRecent = a.placedMs >= recentCutoff ? 1 : 0;
-        var bRecent = b.placedMs >= recentCutoff ? 1 : 0;
-        if (aRecent !== bRecent) return bRecent - aRecent;
-        return (a.deadlineMs || 0) - (b.deadlineMs || 0);
-      });
-    }
-    return list;
+    return sortDeliveriesForMode(orderSortMode, list, Date.now());
   }, [baseTabDeliveries, activeQuickFilter, activeStatusFilter, selectedMartBranch, searchQuery, knownCouriersMeta, matchesCategoryFilter, matchesStatusFilter, matchesMartBranchFilter, orderSortMode]);
   var effectiveTabCounts = useMemo(function () {
     var counts = {
@@ -6004,7 +6026,7 @@ function App() {
         });
       },
       className: "px-2.5 py-1 rounded border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 font-semibold"
-    }, orderSortMode === "hurrier_order" ? "Order: Hurrier Default" : "Order: Live Today First"), /*#__PURE__*/React.createElement("button", {
+    }, sortModeLabel(orderSortMode)), /*#__PURE__*/React.createElement("button", {
       type: "button",
       onClick: function onClick() {
         return setMobileViewMode(function (prev) {
@@ -6135,7 +6157,7 @@ function App() {
         });
       },
       className: "px-2.5 py-1.5 rounded border border-gray-300 bg-white text-gray-700 font-semibold"
-    }, orderSortMode === "hurrier_order" ? "Order: Hurrier Default" : "Order: Live Today First"), /*#__PURE__*/React.createElement("button", {
+    }, sortModeLabel(orderSortMode)), /*#__PURE__*/React.createElement("button", {
       type: "button",
       onClick: function onClick() {
         return setMobileViewMode(function (prev) {
