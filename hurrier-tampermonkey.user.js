@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      10.59
+// @version      10.60
 // @description  [v10.57] Zone name resolution ON: an order that does not resolve to one of a session's own zones is not published to that session. The filter drops only an order that positively names a zone that is not the session's: orders with no zone data, and orders whose zone name exists in two cities, are kept and counted. Both legs of a split order stay together, and a session whose zone names cannot all be resolved is left untouched. config/zoneFilterMode "off" restores v10.53 behaviour, "resolve" drops the cross-status leg pairing.
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "10.59";
+  const SCRIPT_VERSION = "10.60";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -1330,9 +1330,69 @@
   const ASSIGNED_COURIER_TTL_MS = 10 * 60 * 1000;
   const COURIER_PHONE_COOLDOWN_MS = 10 * 60 * 1000;
   const COURIER_PHONE_FETCH_PER_CYCLE = 8;
+  // v10.60: the same phones, keyed by the rider's name. The zone courier list only holds
+  // riders whose own starting point is one of the session's zones, and a delivery record
+  // can name a rider with no courier_id at all, so neither case can be found by id on the
+  // dashboard. Names come from the records that were just published.
+  // sessionId -> Map(normalizedName -> { name, courierId, at })
+  const assignedNamesBySession = new Map();
+  // Names whose lookup came back empty: same reasoning as courierPhoneCooldown, so a rider
+  // who genuinely has no phone is not asked about every two seconds.
+  const courierNameCooldown = new Map();
+  const COURIER_NAME_FETCH_PER_CYCLE = 4;
+  // "Assigning..." and friends are board placeholders, not riders.
+  const RIDER_PLACEHOLDER_NAMES = new Set(["-", "assigning...", "pending acceptance"]);
+
+  // Which riders still need their name looked up this cycle, and the phones that can be
+  // filled without asking anyone. Pure apart from the maps it is handed, so it is testable.
+  function planNamePhoneFetches(assignedNames, latestCached, byIdPhones, nameCooldown, now, cap) {
+    const phones = {};
+    const need = [];
+    let pending = 0;
+    if (!assignedNames || typeof assignedNames.entries !== "function") {
+      return { phones, need, pending };
+    }
+    for (const [key, rec] of assignedNames.entries()) {
+      if (!key) continue;
+      const cid = String((rec && rec.courierId) || "").trim();
+      const cached = cid && latestCached ? latestCached.get(cid) : null;
+      const known =
+        (cached && cached.phone_number) || (cid && byIdPhones ? byIdPhones[cid] : "") || "";
+      if (known) {
+        phones[key] = known;
+        continue;
+      }
+      const cool = nameCooldown ? nameCooldown.get(key) : 0;
+      if (cool && now - cool < COURIER_PHONE_COOLDOWN_MS) continue;
+      pending += 1;
+      if (need.length < Math.max(0, Number(cap) || 0)) {
+        need.push({ key, name: (rec && rec.name) || key });
+      }
+    }
+    return { phones, need, pending };
+  }
+  // The courier a name search actually means: an exact name match that carries a phone
+  // wins, otherwise the first result that carries one.
+  function pickCourierBySearchName(res, name) {
+    const arr = Array.isArray(res?.couriers)
+      ? res.couriers
+      : Array.isArray(res?.records)
+      ? res.records
+      : [];
+    const want = String(name || "").trim().toLowerCase();
+    let firstWithPhone = null;
+    for (const item of arr) {
+      const norm = normalizeCourierObject(item);
+      if (!norm || !norm.phone_number) continue;
+      if (norm.name.toLowerCase() === want) return norm;
+      if (!firstWithPhone) firstWithPhone = norm;
+    }
+    return firstWithPhone;
+  }
   // What we last wrote per session, so an unchanged map is not resent every cycle.
   const lastCourierPhonesJson = new Map();
   const lastCourierPhoneStats = new Map();
+  const lastCourierPhonesByNameJson = new Map();
   let cachedCouriersZonesKey = "";
   let cachedCouriersAt = 0;
 
@@ -2118,9 +2178,19 @@
               assignedMap = new Map();
               assignedCouriersBySession.set(sess.sessionId, assignedMap);
             }
+            let assignedNames = assignedNamesBySession.get(sess.sessionId);
+            if (!assignedNames) {
+              assignedNames = new Map();
+              assignedNamesBySession.set(sess.sessionId, assignedNames);
+            }
             for (const r of sessRecords) {
               const cid = String(r?.courier_id || "").trim();
               if (cid) assignedMap.set(cid, assignedNow);
+              const rawName = normalizeText(String(r?.courier_name || "").trim());
+              const nameKey = rawName.toLowerCase();
+              if (nameKey && !RIDER_PLACEHOLDER_NAMES.has(nameKey)) {
+                assignedNames.set(nameKey, { name: rawName, courierId: cid, at: assignedNow });
+              }
             }
             const audit = auditRun.counts;
             audit.kept = sessRecords.length;
@@ -2443,6 +2513,49 @@
               })
             );
           }
+          // v10.60: a phone for every rider holding one of this session's orders, keyed by
+          // the rider's name. Covers riders from zones this board does not watch, and
+          // records that name a rider without a courier_id. The dashboard reads this map
+          // last, after its id and name scans, so a copy finds the number in the bundle
+          // instead of waiting out its lookup budget.
+          const assignedNames = assignedNamesBySession.get(sess.sessionId) || new Map();
+          for (const [nk, rec] of Array.from(assignedNames.entries())) {
+            if (phoneNow - Number((rec && rec.at) || 0) > ASSIGNED_COURIER_TTL_MS) {
+              assignedNames.delete(nk);
+            }
+          }
+          const namePlan = planNamePhoneFetches(
+            assignedNames,
+            latestCachedCouriersById,
+            courierPhones,
+            courierNameCooldown,
+            phoneNow,
+            COURIER_NAME_FETCH_PER_CYCLE
+          );
+          const courierPhonesByName = Object.assign({}, namePlan.phones);
+          let namesAdded = 0;
+          if (namePlan.need.length > 0) {
+            await Promise.all(
+              namePlan.need.map(async ({ key, name }) => {
+                try {
+                  const res = await hurrierGet(
+                    `/dispatcher-dashboard/couriers?search=${encodeURIComponent(name)}`
+                  );
+                  const found = pickCourierBySearchName(res, name);
+                  if (found && found.phone_number) {
+                    latestCachedCouriersById.set(found.id, found);
+                    courierPhonesByName[key] = found.phone_number;
+                    courierNameCooldown.delete(key);
+                    namesAdded += 1;
+                  } else {
+                    courierNameCooldown.set(key, Date.now());
+                  }
+                } catch {
+                  courierNameCooldown.set(key, Date.now());
+                }
+              })
+            );
+          }
           const phoneStats = {
             published: Object.keys(courierPhones).length,
             added: phonesAdded,
@@ -2453,9 +2566,13 @@
               const cool = courierPhoneCooldown.get(cid);
               return cool && phoneNow - cool < COURIER_PHONE_COOLDOWN_MS;
             }).length,
+            byName: Object.keys(courierPhonesByName).length,
+            namesAdded,
+            namePending: namePlan.pending,
             at: phoneNow
           };
           const phonesJson = JSON.stringify(courierPhones);
+          const phonesByNameJson = JSON.stringify(courierPhonesByName);
           const statsJson = JSON.stringify(phoneStats);
           const patch = {
             scriptVersion: SCRIPT_VERSION,
@@ -2472,6 +2589,10 @@
           if (lastCourierPhoneStats.get(sess.sessionId) !== statsJson) {
             patch.courierPhoneStats = phoneStats;
             lastCourierPhoneStats.set(sess.sessionId, statsJson);
+          }
+          if (lastCourierPhonesByNameJson.get(sess.sessionId) !== phonesByNameJson) {
+            patch.courierPhonesByName = courierPhonesByName;
+            lastCourierPhonesByNameJson.set(sess.sessionId, phonesByNameJson);
           }
           return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, patch)
             .then(() => true)
