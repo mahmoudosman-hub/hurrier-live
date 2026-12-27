@@ -9166,16 +9166,6 @@ root.render(/*#__PURE__*/React.createElement(App, null));
   if (typeof module === "object" && module.exports) module.exports = api;
   global.HurrierStagingPanel = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
-
-(function () {
-  if (!window.HurrierStagingPanel) return;
-  var started = null;
-  var t = setInterval(function () {
-    if (!window.firebase || !window.firebase.apps || !window.firebase.apps.length) return;
-    clearInterval(t);
-    started = window.HurrierStagingPanel.start({ controller: window.__partsController });
-  }, 800);
-})();
 </script>
 </body>
 </html>
