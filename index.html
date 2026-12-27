@@ -3670,45 +3670,6 @@ function App() {
   var formatFollowupBlock = useCallback(function (item, phoneStr) {
     return ltrLines(["\uD83D\uDCE6 ".concat(item.id), "\uD83C\uDFEA ".concat(item.vendor, " (VO #").concat(item.vo, ")"), "\uD83C\uDFCD\uFE0F ".concat(item.courier), "\uD83D\uDCF1 ".concat(phoneStr || "غير مسجل"), "\u23F0 Delay: ".concat(item.deadline), "\uD83D\uDCCD ".concat(item.status)]);
   }, []);
-  var handleCopySingleFollowup = useCallback(/*#__PURE__*/function () {
-    var _ref40 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16(e, item) {
-      var phone, _fetched$normalized, fetched, cObj;
-      return _regenerator().w(function (_context18) {
-        while (1) switch (_context18.n) {
-          case 0:
-            if (e) e.stopPropagation();
-            if (hasValidAssignedRider(item)) {
-              _context18.n = 1;
-              break;
-            }
-            return _context18.a(2);
-          case 1:
-            setCopyingFollowupState("single:".concat(item.uid));
-            phone = phoneFromKnownCouriers(item);
-            if (!(!phone && item.courierId)) {
-              _context18.n = 3;
-              break;
-            }
-            _context18.n = 2;
-            return withinLookupBudget(fetchCourierDetailsOnDemand(item.courierId, item.courier, false));
-          case 2:
-            fetched = _context18.v;
-            cObj = unwrapCourierRecord(fetched);
-            phone = normalizeText((fetched === null || fetched === void 0 || (_fetched$normalized = fetched.normalized) === null || _fetched$normalized === void 0 ? void 0 : _fetched$normalized.phone) || cObj.phone_number || cObj.mobile || cObj.phone || "");
-          case 3:
-            _context18.n = 4;
-            return copyToClipboard("followup:".concat(item.uid), formatFollowupBlock(item, phone));
-          case 4:
-            setCopyingFollowupState("");
-          case 5:
-            return _context18.a(2);
-        }
-      }, _callee16);
-    }));
-    return function (_x10, _x11) {
-      return _ref40.apply(this, arguments);
-    };
-  }(), [hasValidAssignedRider, phoneFromKnownCouriers, knownCouriersMeta, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]);
   var handleCopyBulkFollowup = useCallback(/*#__PURE__*/function () {
     var _ref41 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee18(mode, itemsList) {
       var phoneByUid, blocks, copied;
@@ -5791,13 +5752,7 @@ function App() {
           copyToClipboard(item.id, item.id);
         },
         className: "px-1.5 py-1 rounded bg-gray-100 text-gray-700 font-semibold"
-      }, copiedText === item.id ? "✓" : "⧉"), canCopyFollowup && /*#__PURE__*/React.createElement("button", {
-        type: "button",
-        onClick: function onClick(e) {
-          return handleCopySingleFollowup(e, item);
-        },
-        className: "px-2 py-1 rounded font-bold border ".concat(copiedText === "followup:".concat(item.uid) ? "bg-emerald-50 text-emerald-700 border-emerald-300" : "bg-blue-50 text-blue-700 border-blue-200")
-      }, copyingFollowupState === "single:".concat(item.uid) ? "⏳" : copiedText === "followup:".concat(item.uid) ? "✓ تم" : "📋 متابعة")), /*#__PURE__*/React.createElement("div", {
+      }, copiedText === item.id ? "✓" : "⧉")), /*#__PURE__*/React.createElement("div", {
         className: "flex flex-col items-end gap-1 flex-shrink-0"
       }, /*#__PURE__*/React.createElement("span", {
         className: "px-2.5 py-0.5 rounded-md text-xs font-bold ".concat(deadlineColor)
@@ -5968,13 +5923,7 @@ function App() {
           copyToClipboard(item.id, item.id);
         },
         className: "text-gray-400 hover:text-gray-700 px-1 py-0.5 rounded text-xs"
-      }, copiedText === item.id ? "✓" : "⧉"), canCopyFollowup && /*#__PURE__*/React.createElement("button", {
-        type: "button",
-        onClick: function onClick(e) {
-          return handleCopySingleFollowup(e, item);
-        },
-        className: "px-1.5 py-0.5 rounded text-xs font-semibold border transition-colors ".concat(copiedText === "followup:".concat(item.uid) ? "bg-emerald-50 text-emerald-700 border-emerald-300" : "bg-gray-50 hover:bg-blue-50 text-gray-600 hover:text-blue-700 border-gray-200")
-      }, copyingFollowupState === "single:".concat(item.uid) ? "⏳" : copiedText === "followup:".concat(item.uid) ? "✓ Copied" : "📋")), /*#__PURE__*/React.createElement("span", {
+      }, copiedText === item.id ? "✓" : "⧉")), /*#__PURE__*/React.createElement("span", {
         className: "text-xs text-gray-500 truncate max-w-[260px]",
         title: "VO #".concat(item.vo, " - ").concat(item.vendor)
       }, "VO #", item.vo, " - ", item.vendor))), /*#__PURE__*/React.createElement("td", {

@@ -2684,26 +2684,6 @@
         ]);
       }, []);
 
-      const handleCopySingleFollowup = useCallback(
-        async (e, item) => {
-          if (e) e.stopPropagation();
-          if (!hasValidAssignedRider(item)) return;
-          setCopyingFollowupState(`single:${item.uid}`);
-          let phone = phoneFromKnownCouriers(item);
-          if (!phone && item.courierId) {
-            const fetched = await withinLookupBudget(
-              fetchCourierDetailsOnDemand(item.courierId, item.courier, false)
-            );
-            const cObj = unwrapCourierRecord(fetched);
-            phone = normalizeText(
-              fetched?.normalized?.phone || cObj.phone_number || cObj.mobile || cObj.phone || ""
-            );
-          }
-          await copyToClipboard(`followup:${item.uid}`, formatFollowupBlock(item, phone));
-          setCopyingFollowupState("");
-        },
-        [hasValidAssignedRider, phoneFromKnownCouriers, knownCouriersMeta, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]
-      );
 
       const handleCopyBulkFollowup = useCallback(
         async (mode, itemsList) => {
@@ -5072,23 +5052,6 @@
                           >
                             {copiedText === item.id ? "✓" : "⧉"}
                           </button>
-                          {canCopyFollowup && (
-                            <button
-                              type="button"
-                              onClick={(e) => handleCopySingleFollowup(e, item)}
-                              className={`px-2 py-1 rounded font-bold border ${
-                                copiedText === `followup:${item.uid}`
-                                  ? "bg-emerald-50 text-emerald-700 border-emerald-300"
-                                  : "bg-blue-50 text-blue-700 border-blue-200"
-                              }`}
-                            >
-                              {copyingFollowupState === `single:${item.uid}`
-                                ? "⏳"
-                                : copiedText === `followup:${item.uid}`
-                                ? "✓ تم"
-                                : "📋 متابعة"}
-                            </button>
-                          )}
                         </div>
 
                         <div className="flex flex-col items-end gap-1 flex-shrink-0">
@@ -5309,23 +5272,6 @@
                                 >
                                   {copiedText === item.id ? "✓" : "⧉"}
                                 </button>
-                                {canCopyFollowup && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => handleCopySingleFollowup(e, item)}
-                                    className={`px-1.5 py-0.5 rounded text-xs font-semibold border transition-colors ${
-                                      copiedText === `followup:${item.uid}`
-                                        ? "bg-emerald-50 text-emerald-700 border-emerald-300"
-                                        : "bg-gray-50 hover:bg-blue-50 text-gray-600 hover:text-blue-700 border-gray-200"
-                                    }`}
-                                  >
-                                    {copyingFollowupState === `single:${item.uid}`
-                                      ? "⏳"
-                                      : copiedText === `followup:${item.uid}`
-                                      ? "✓ Copied"
-                                      : "📋"}
-                                  </button>
-                                )}
                               </div>
                               <span
                                 className="text-xs text-gray-500 truncate max-w-[260px]"
