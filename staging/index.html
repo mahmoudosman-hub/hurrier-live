@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>STAGING · Hurrier 11.6 (detail status, clear selection, copy notice, delayed-first order)</title>
+  <title>STAGING · Hurrier 10.61 (clear selection + copy notice only)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,460 +38,11 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v11.4...
+      Loading Hurrier Live Operations Dashboard v10.60...
     </div>
   </div>
 
   <script>
-/*
- * Hurrier Live — dashboard side of the parts shape (v11.0-test)
- *
- * Drop-in for the bundle listener. It reads /session_bundles/{sessionId}, and
- * builds the board from the v11 child when the feeder has written one.
- * and hands applyBundleToState() exactly the bundle object it already expects
- * (tabRecords + tabOrder + counts + couriers + zoneAudit ...), so nothing
- * downstream of the listener changes.
- *
- * Public surface:
- *   HurrierBundleParts.hash32(input)                  same function the feeder uses
- *   HurrierBundleParts.partsTreeToBundle(tree)        pure: parts tree -> bundle
- *   HurrierBundleParts.digestOfTree(tree)             pure: digest of a parts tree
- *   HurrierBundleParts.attachBundlePartsController(o) attaches one listener
- *
- * The controller options:
- *   firebase      window.firebase (required)
- *   sessionId     the session id (required)
- *   onBundle      called with the bundle object on every update (required)
- *   onState       optional, called with { status, seq, digest, parts, mismatches }
- *   resyncDelayMs optional, how long a digest mismatch may persist before a
- *                 resync is requested (default 1500)
- *   safetyNetMs   optional, full re-read interval (default 600000 = 10 min)
- *   now           optional clock, for tests
- */
-(function (global) {
-  "use strict";
-
-  // The parts live inside the session node the feeder already writes, under one
-  // child, not in a separate top-level node: Firebase rules are per node, and a
-  // new top-level path is refused where a child of an allowed node is not.
-  var PARTS_ROOT = "/session_bundles";
-  var PARTS_SUBTREE = "v11";
-  var PARTS_SHAPE = "parts-v1";
-  var PARTS_SCHEMA = 1;
-
-  // FNV-1a, 32 bit, 8 lowercase hex characters. Must stay identical to
-  // partsHash32() in the feeder; parts.test.mjs asserts that it is.
-  function hash32(input) {
-    var s = String(input);
-    var h = 0x811c9dc5;
-    for (var i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
-    }
-    return ("0000000" + h.toString(16)).slice(-8);
-  }
-
-  // "11.1" >= "11.1" and "11.0" < "11.1". A missing or unparseable version is
-  // treated as older than anything, which keeps the board on the old bundle.
-  function versionAtLeast(have, need) {
-    var a = String(have || "").split(".");
-    var b = String(need || "").split(".");
-    for (var i = 0; i < Math.max(a.length, b.length); i++) {
-      var na = parseInt(a[i], 10);
-      var nb = parseInt(b[i], 10);
-      if (isNaN(na)) na = 0;
-      if (isNaN(nb)) nb = 0;
-      if (na !== nb) return na > nb;
-    }
-    return true;
-  }
-
-  // The dashboard only asks a feeder for the parts shape once that feeder has
-  // said it can write it. An older feeder (11.0) is never asked, so it always
-  // takes the old path and its board can never go empty.
-  var PARTS_MIN_FEEDER_VERSION = "11.1";
-
-  function stripVersions(part) {
-    var out = {};
-    if (!part || typeof part !== "object") return out;
-    var keys = Object.keys(part);
-    for (var i = 0; i < keys.length; i++) {
-      if (keys[i] === "_v") continue;
-      out[keys[i]] = part[keys[i]];
-    }
-    return out;
-  }
-
-  // Digest of everything in a parts tree, exactly as the feeder computes it:
-  // sorted "id:coreVersion:liveVersion" lines, hashed.
-  function digestOfTree(tree) {
-    var parts = (tree && tree.parts) || {};
-    var ids = Object.keys(parts);
-    var lines = [];
-    for (var i = 0; i < ids.length; i++) {
-      var entry = parts[ids[i]] || {};
-      var cV = (entry.c && entry.c._v) || "";
-      var lV = (entry.l && entry.l._v) || "";
-      lines.push(ids[i] + ":" + cV + ":" + lV);
-    }
-    lines.sort();
-    return hash32(lines.join("|"));
-  }
-
-  function sideAudit(tree) {
-    var out = {};
-    var side = (tree && tree.side) || {};
-    var keys = Object.keys(side);
-    for (var i = 0; i < keys.length; i++) {
-      var entry = side[keys[i]];
-      if (entry && entry.audit) out[keys[i]] = entry.audit;
-    }
-    return out;
-  }
-
-  // Pure: a parts tree becomes the bundle object applyBundleToState() already
-  // consumes. An order is on the board only while its live part exists; its
-  // core part is what makes the row readable, so a live part whose core has not
-  // arrived yet borrows the last core this dashboard saw for that id rather
-  // than rendering a blank row.
-  // The newest per-status data stamp in a tree, or 0 if it has none.
-  function newestStatusStamp(meta) {
-    var at = (meta && meta.at) || {};
-    var keys = Object.keys(at);
-    var newest = 0;
-    for (var i = 0; i < keys.length; i++) {
-      var v = Number(at[keys[i]] || 0);
-      if (v > newest) newest = v;
-    }
-    return newest;
-  }
-
-  function partsTreeToBundle(tree, coreCache) {
-    var t = tree || {};
-    var meta = t.meta || {};
-    var parts = t.parts || {};
-    var couriers = t.couriers || {};
-    var tabRecords = {};
-    var tabOrder = {};
-    var missingCore = [];
-
-    // A status with no orders still has to exist, or its tab would vanish from
-    // the board instead of showing a zero. The feeder writes meta.counts for
-    // every status it publishes, so those keys seed the empty tabs.
-    var metaCountKeys = Object.keys(meta.counts || {});
-    for (var m = 0; m < metaCountKeys.length; m++) {
-      tabRecords[metaCountKeys[m]] = [];
-      tabOrder[metaCountKeys[m]] = [];
-    }
-
-    var ids = Object.keys(parts);
-    var rows = [];
-    for (var i = 0; i < ids.length; i++) {
-      var id = ids[i];
-      var entry = parts[id] || {};
-      if (!entry.l) continue;
-      var live = stripVersions(entry.l);
-      var core = entry.c ? stripVersions(entry.c) : null;
-      if (core && coreCache) coreCache.set(id, core);
-      if (!core && coreCache && coreCache.has(id)) core = coreCache.get(id);
-      if (!core) {
-        missingCore.push(id);
-        core = {};
-      }
-      var rec = {};
-      var ck = Object.keys(core);
-      for (var a = 0; a < ck.length; a++) rec[ck[a]] = core[ck[a]];
-      var lk = Object.keys(live);
-      for (var b = 0; b < lk.length; b++) {
-        if (lk[b] === "o" || lk[b] === "_tab") continue;
-        rec[lk[b]] = live[lk[b]];
-      }
-      // The tab comes from the feeder's own status key, carried as _tab. The
-      // record's status field is the raw Hurrier status and must never be used
-      // to pick a tab: accepted/left_pickup/... are not tabs.
-      rows.push({ id: id, order: Number(live.o || 0), rec: rec, status: String(live._tab || "Active") });
-    }
-
-    rows.sort(function (x, y) {
-      if (x.order !== y.order) return x.order - y.order;
-      return x.id < y.id ? -1 : x.id > y.id ? 1 : 0;
-    });
-
-    for (var r = 0; r < rows.length; r++) {
-      var status = rows[r].status || "Active";
-      if (!tabRecords[status]) {
-        tabRecords[status] = [];
-        tabOrder[status] = [];
-      }
-      tabRecords[status].push(rows[r].rec);
-      tabOrder[status].push(rows[r].id);
-    }
-
-    var counts = {};
-    var keys = Object.keys(tabRecords);
-    for (var c = 0; c < keys.length; c++) counts[keys[c]] = tabRecords[keys[c]].length;
-
-    return {
-      schema: meta.schema || PARTS_SCHEMA,
-      shape: meta.shape || PARTS_SHAPE,
-      scriptVersion: meta.scriptVersion || "",
-      // Freshness means "when data for a status actually arrived", not "when
-      // the feeder last spoke". The courier round rewrites meta/updatedAt
-      // without touching a single part, so reading that as Last Sync would
-      // report a board as fresh while its rows were stale or missing. The
-      // per-status stamps are only written by the round that carries the rows.
-      updatedAt: newestStatusStamp(meta) || Number(meta.updatedAt || 0),
-      cycleDurationMs: Number(meta.cycleDurationMs || 0),
-      seq: Number(meta.seq || 0),
-      digest: String(meta.digest || ""),
-      counts: counts,
-      serverTotals: meta.serverTotals || {},
-      fetchedTotals: meta.fetchedTotals || {},
-      dataIntegrity: meta.dataIntegrity || {},
-      activeViewers: meta.activeViewers || [],
-      couriers: couriers.list || [],
-      zoneStats: couriers.zoneStats || [],
-      courierPhones: couriers.phones || {},
-      courierPhoneStats: couriers.phoneStats || {},
-      zoneAudit: sideAudit(t),
-      tabRecords: tabRecords,
-      tabOrder: tabOrder,
-      partsMissingCore: missingCore
-    };
-  }
-
-  // The heartbeat asks this before it announces bundleShape. It stays false
-  // until a feeder has been seen saying it is 11.1 or newer.
-  var currentController = null;
-
-  function attachBundlePartsController(options) {
-    var opts = options || {};
-    if (!opts.firebase || !opts.sessionId || typeof opts.onBundle !== "function") {
-      throw new Error("attachBundlePartsController needs firebase, sessionId and onBundle");
-    }
-    var now = opts.now || function () { return Date.now(); };
-    var resyncDelayMs = Number(opts.resyncDelayMs || 1500);
-    var safetyNetMs = Number(opts.safetyNetMs || 600000);
-    var coreCache = new Map();
-    var state = {
-      status: "waiting",
-      legacy: false,
-      feederVersion: "",
-      partsTree: null,
-      seq: 0,
-      digest: "",
-      parts: 0,
-      mismatches: 0,
-      resyncs: 0,
-      lastUpdateAt: 0
-    };
-    var pendingMismatch = null;
-    var safetyTimer = null;
-    var attached = true;
-    var lastResyncAt = 0;
-    var resyncCooldownMs = 30000;
-
-    var db = opts.firebase.database();
-    var ref = db.ref(PARTS_ROOT + "/" + opts.sessionId);
-
-    function publishState() {
-      if (typeof opts.onState === "function") {
-        try {
-          opts.onState({
-            status: state.status,
-            seq: state.seq,
-            digest: state.digest,
-            parts: state.parts,
-            mismatches: state.mismatches,
-            resyncs: state.resyncs,
-            lastUpdateAt: state.lastUpdateAt
-          });
-        } catch (e) {
-          /* a status callback must never break the board */
-        }
-      }
-    }
-
-    function requestResync(reason) {
-      if (now() - lastResyncAt < resyncCooldownMs) return;
-      lastResyncAt = now();
-      state.resyncs += 1;
-      try {
-        db.ref("/config/parts_test/resyncReqs/" + opts.sessionId).set({
-          at: now(),
-          reason: String(reason || ""),
-          by: "dashboard"
-        });
-      } catch (e) {
-        /* the full re-read below is the fallback, so a failed request is not fatal */
-      }
-      fullRead("resync:" + reason);
-      publishState();
-    }
-
-    // A full read of the parts tree. This is the same bytes as opening the
-    // board, so it is a repair path, not a routine one.
-    function fullRead(reason) {
-      ref.once("value").then(function (snapshot) {
-        if (!attached) return;
-        applyTree(snapshot.val(), true, reason);
-      }).catch(function () {
-        state.status = "error";
-        publishState();
-      });
-    }
-
-    // One listener carries both shapes. If the session's feeder has written the
-    // parts child, the board is built from it. If it has not, the value is the
-    // old bundle itself and goes straight through, so a session still fed by an
-    // older feeder (or one whose parts write was refused) renders exactly as it
-    // always did.
-    function applyTree(rootVal, isFullRead, reason) {
-      if (!rootVal) {
-        state.status = "waiting";
-        publishState();
-        return;
-      }
-      var tree = rootVal[PARTS_SUBTREE] && rootVal[PARTS_SUBTREE].meta ? rootVal[PARTS_SUBTREE] : null;
-      // A tree only becomes a board once the feeder says every status in it has
-      // landed. Before that it is half built, and rendering half a tree as the
-      // whole board is exactly how a populated board turns empty: the status
-      // that has not been rewritten yet reads as zero. While it is incomplete
-      // the old bundle is shown if it is still there, and the board says it is
-      // building rather than showing a fake zero.
-      var treeComplete = !!(tree && tree.meta && tree.meta.complete === true);
-      var hasLegacyData = !!(rootVal && rootVal.tabRecords);
-      if (tree && !treeComplete && hasLegacyData) {
-        state.status = "legacy-building";
-        state.legacy = true;
-        state.partsTree = tree;
-        state.feederVersion = String((tree.meta && tree.meta.scriptVersion) || rootVal.scriptVersion || state.feederVersion || "");
-        state.lastUpdateAt = now();
-        opts.onBundle(rootVal);
-        publishState();
-        return;
-      }
-      if (!tree) {
-        state.status = "legacy";
-        state.legacy = true;
-        state.feederVersion = String(rootVal.scriptVersion || state.feederVersion || "");
-        state.lastUpdateAt = now();
-        opts.onBundle(rootVal);
-        publishState();
-        return;
-      }
-      state.legacy = false;
-      state.partsTree = tree;
-      var meta = tree.meta || {};
-      state.feederVersion = String(meta.scriptVersion || state.feederVersion || "");
-      var bundle = partsTreeToBundle(tree, coreCache);
-      var computed = digestOfTree(tree);
-      var declared = String(meta.digest || "");
-      state.status = treeComplete ? "live" : "partial";
-      state.seq = Number(meta.seq || 0);
-      state.digest = computed;
-      state.parts = bundle.tabRecords
-        ? Object.keys(bundle.tabRecords).reduce(function (n, k) {
-            return n + bundle.tabRecords[k].length;
-          }, 0)
-        : 0;
-      state.lastUpdateAt = now();
-
-      // The digest is written in the same atomic PATCH as the parts, so after
-      // applying a batch it must match. If it does not, the feeder and this
-      // dashboard disagree about something real, and the repair is a re-read.
-      if (declared && computed !== declared) {
-        state.mismatches += 1;
-        if (!isFullRead) {
-          if (!pendingMismatch) {
-            pendingMismatch = setTimeout(function () {
-              pendingMismatch = null;
-              requestResync("digest " + computed + " != " + declared);
-            }, resyncDelayMs);
-          }
-        }
-      } else if (pendingMismatch) {
-        clearTimeout(pendingMismatch);
-        pendingMismatch = null;
-      }
-      if (declared && computed !== declared && isFullRead) {
-        // A re-read did not settle it. Stop asking and say so; the next feeder
-        // snapshot or the next safety-net read is the next chance.
-        state.status = "diverged";
-        lastResyncAt = now();
-      }
-
-      opts.onBundle(bundle);
-      publishState();
-    }
-
-    var onValue = function (snapshot) {
-      if (!attached) return;
-      applyTree(snapshot.val(), false, "");
-    };
-    var onError = function () {
-      state.status = "error";
-      publishState();
-    };
-
-    ref.on("value", onValue, onError);
-
-    if (safetyNetMs > 0) {
-      safetyTimer = setInterval(function () {
-        if (!attached) return;
-        fullRead("safety-net");
-      }, safetyNetMs);
-    }
-
-    var apiHolder = {
-      state: function () {
-        return {
-          status: state.status,
-          legacy: Boolean(state.legacy),
-          feederVersion: state.feederVersion,
-          seq: state.seq,
-          digest: state.digest,
-          parts: state.parts,
-          mismatches: state.mismatches,
-          resyncs: state.resyncs,
-          lastUpdateAt: state.lastUpdateAt
-        };
-      },
-      requestResync: requestResync,
-      supportsParts: function () {
-        return versionAtLeast(state.feederVersion, PARTS_MIN_FEEDER_VERSION);
-      },
-      detach: function () {
-        attached = false;
-        if (pendingMismatch) clearTimeout(pendingMismatch);
-        if (safetyTimer) clearInterval(safetyTimer);
-        ref.off("value", onValue);
-        if (currentController === apiHolder) currentController = null;
-      }
-    };
-    currentController = apiHolder;
-    return apiHolder;
-  }
-
-  var api = {
-    PARTS_ROOT: PARTS_ROOT,
-    PARTS_MIN_FEEDER_VERSION: PARTS_MIN_FEEDER_VERSION,
-    versionAtLeast: versionAtLeast,
-    feederSupportsParts: function () {
-      return Boolean(currentController && currentController.supportsParts());
-    },
-    PARTS_SHAPE: PARTS_SHAPE,
-    PARTS_SCHEMA: PARTS_SCHEMA,
-    hash32: hash32,
-    digestOfTree: digestOfTree,
-    partsTreeToBundle: partsTreeToBundle,
-    attachBundlePartsController: attachBundlePartsController
-  };
-
-  if (typeof module === "object" && module.exports) module.exports = api;
-  global.HurrierBundleParts = api;
-})(typeof globalThis !== "undefined" ? globalThis : this);
-
 function _regeneratorValues(e) { if (null != e) { var t = e["function" == typeof Symbol && Symbol.iterator || "@@iterator"], r = 0; if (t) return t.call(e); if ("function" == typeof e.next) return e; if (!isNaN(e.length)) return { next: function next() { return e && r >= e.length && (e = void 0), { value: e && e[r++], done: !e }; } }; } throw new TypeError(_typeof(e) + " is not iterable"); }
 function _regenerator() { /*! regenerator-runtime -- Copyright (c) 2014-present, Facebook, Inc. -- license (MIT): https://github.com/babel/babel/blob/main/packages/babel-helpers/LICENSE */ var r, e, o = "function" == typeof Symbol ? Symbol : {}, n = o.iterator || "@@iterator", a = o.toStringTag || "@@toStringTag"; function i(o, n, a, i) { var u = n && n.prototype instanceof Generator ? n : Generator, f = Object.create(u.prototype); return _regeneratorDefine2(f, "_invoke", function (t, o, n) { var a, i, u, f = 0, p = n || [], y = !1, G = { p: 0, n: 0, v: r, a: l, f: l.bind(r, 4), d: function d(t, e) { return a = t, i = 0, u = r, G.n = e, c; } }; function l(t, o) { for (i = t, u = o, e = 0; !y && f && !n && e < p.length; e++) { var n, a = p[e], l = G.p, F = a[2]; t > 3 ? (n = F === o) && (u = a[(i = a[4]) ? 5 : (i = 3, 3)], a[4] = a[5] = r) : a[0] <= l && ((n = t < 2 && l < a[1]) ? (i = 0, G.v = o, G.n = a[1]) : l < F && (n = t < 3 || a[0] > o || o > F) && (a[4] = t, a[5] = o, G.n = F, i = 0)); } if (n || t > 1) return c; throw y = !0, o; } return function (n, p, F) { if (f > 1) throw TypeError("Generator is already running"); for (y && 1 === p && l(p, F), i = p, u = F; (e = i < 2 ? r : u) || !y;) { a || (i ? (i > 1 && (G.n = i < 3 ? -1 : u), l(i, u)) : G.v = u); try { if (f = 2, a) { if (i || (n = "next"), e = a[n]) { if (!(e = e.call(a, u))) throw TypeError("iterator result is not an object"); if (!e.done) return e; u = e.value, i < 2 && (i = 0); } else 1 === i && (e = a["return"]) && e.call(a), i < 2 && (u = TypeError("The iterator does not provide a '" + n + "' method"), i = 1); a = r; } else if ((e = (y = G.n < 0) ? u : t.call(o, G)) !== c) break; } catch (t) { a = r, i = 1, u = t; } finally { f = 1; } } return { value: e, done: y }; }; }(o, a, i), !0), f; } var c = {}; function Generator() {} function GeneratorFunction() {} function GeneratorFunctionPrototype() {} e = Object.getPrototypeOf; var u = [][n] ? e(e([][n]())) : (_regeneratorDefine2(e = {}, n, function () { return this; }), e), f = GeneratorFunctionPrototype.prototype = Generator.prototype = Object.create(u); function p(r) { return Object.setPrototypeOf ? Object.setPrototypeOf(r, GeneratorFunctionPrototype) : (r.__proto__ = GeneratorFunctionPrototype, _regeneratorDefine2(r, a, "GeneratorFunction")), r.prototype = Object.create(f), r; } return GeneratorFunction.prototype = GeneratorFunctionPrototype, _regeneratorDefine2(f, "constructor", GeneratorFunctionPrototype), _regeneratorDefine2(GeneratorFunctionPrototype, "constructor", GeneratorFunction), GeneratorFunction.displayName = "GeneratorFunction", _regeneratorDefine2(GeneratorFunctionPrototype, a, "GeneratorFunction"), _regeneratorDefine2(f), _regeneratorDefine2(f, a, "Generator"), _regeneratorDefine2(f, n, function () { return this; }), _regeneratorDefine2(f, "toString", function () { return "[object Generator]"; }), (_regenerator = function _regenerator() { return { w: i, m: p }; })(); }
 function _regeneratorDefine2(e, r, n, t) { var i = Object.defineProperty; try { i({}, "", {}); } catch (e) { i = 0; } _regeneratorDefine2 = function _regeneratorDefine(e, r, n, t) { function o(r, n) { _regeneratorDefine2(e, r, function (e) { return this._invoke(r, n, e); }); } r ? i ? i(e, r, { value: n, enumerable: !t, configurable: !t, writable: !t }) : e[r] = n : (o("next", 0), o("throw", 1), o("return", 2)); }, _regeneratorDefine2(e, r, n, t); }
@@ -517,7 +68,7 @@ var _React = React,
   useMemo = _React.useMemo,
   useCallback = _React.useCallback,
   useRef = _React.useRef;
-var APP_VERSION = "11.6";
+var APP_VERSION = "10.61";
 var asyncClipboardAvailable = function asyncClipboardAvailable() {
   return typeof navigator !== "undefined" && !!navigator.clipboard && typeof navigator.clipboard.writeText === "function" && !!window.isSecureContext;
 };
@@ -1801,53 +1352,10 @@ function mapHurrierDeliveryRecord(rec, tabName, idx) {
     raw: rec
   };
 }
-// The delivery a row belongs to is the one its record came from: the row item
-// carries deliveryId (the record's id). Falls back to the live leg - the one
-// that is neither completed nor cancelled - and then to the last delivery.
 // What the selected set should be after a bulk copy. Cleared only once the copy
 // has actually landed, and only for the "selected" copy: the delayed list is not
 // the selection, and a failed clipboard write has to leave the selection intact
 // so the copy can be retried without picking the orders again.
-// What the copy button should say once a bulk copy has landed. Only a
-// successful copy of the selection gets a confirmation, and it is its own state
-// so it survives the selection clearing underneath it - the button that used to
-// carry this message disappears with the selection, which is why he never saw it.
-// The board's row order. "hurrier_order" is Hurrier's own default list order:
-// most delayed first, which is deadline ascending, with anything that has no
-// deadline at the end. The order the rows arrive in cannot be used for it any
-// more - under the parts shape the feeder's per-order sequence only refreshes
-// when a part is rewritten, so arrival order is arbitrary and the list came out
-// in no useful order at all.
-function sortDeliveriesForMode(mode, list, nowMs) {
-  var arr = Array.isArray(list) ? list.slice() : [];
-  if (mode === "live_first") {
-    var recentCutoff = Number(nowMs || Date.now()) - 18 * 3600 * 1000;
-    return arr.sort(function (a, b) {
-      var aRecent = a.placedMs >= recentCutoff ? 1 : 0;
-      var bRecent = b.placedMs >= recentCutoff ? 1 : 0;
-      if (aRecent !== bRecent) return bRecent - aRecent;
-      return (a.deadlineMs || 0) - (b.deadlineMs || 0);
-    });
-  }
-  return arr.sort(function (a, b) {
-    var ad = a && a.deadlineMs !== undefined && a.deadlineMs !== null ? Number(a.deadlineMs) : Number.MAX_SAFE_INTEGER;
-    var bd = b && b.deadlineMs !== undefined && b.deadlineMs !== null ? Number(b.deadlineMs) : Number.MAX_SAFE_INTEGER;
-    if (ad !== bd) return ad - bd;
-    var ak = String((a && (a.uid || a.id)) || "");
-    var bk = String((b && (b.uid || b.id)) || "");
-    return ak < bk ? -1 : ak > bk ? 1 : 0;
-  });
-}
-// What the sort control says it is showing. The label always names the order in
-// force, so the active one is visible without opening anything.
-function sortModeLabel(mode) {
-  return mode === "hurrier_order" ? "Order: Hurrier Default" : "Order: Live Today First";
-}
-function bulkCopyNoticeFor(mode, copied, count) {
-  if (!copied || mode !== "selected") return "";
-  var n = Number(count || 0);
-  return n > 0 ? "\u2713 \u062A\u0645 \u0627\u0644\u0646\u0633\u062E (" + n + ")" : "\u2713 \u062A\u0645 \u0627\u0644\u0646\u0633\u062E";
-}
 function selectionAfterBulkCopy(mode, copied, currentSelection) {
   if (!copied || mode !== "selected") return currentSelection;
   return new Set();
@@ -1861,20 +1369,14 @@ function allPageSelectedFrom(pageSelectableItems, selection) {
   }
   return true;
 }
-function pickHeadlineDelivery(deliveries, orderItem) {
-  if (!Array.isArray(deliveries) || deliveries.length === 0) return null;
-  var want = String(orderItem && (orderItem.deliveryId || (orderItem.raw && orderItem.raw.id)) || "").trim();
-  if (want) {
-    for (var i = 0; i < deliveries.length; i++) {
-      if (String(deliveries[i] && deliveries[i].id) === want) return deliveries[i];
-    }
-  }
-  var active = null;
-  for (var j = 0; j < deliveries.length; j++) {
-    var st = String((deliveries[j] && deliveries[j].status) || "").toLowerCase();
-    if (st.indexOf("complet") === -1 && st.indexOf("cancel") === -1) active = deliveries[j];
-  }
-  return active || deliveries[deliveries.length - 1];
+// What the copy confirmation says. Only a successful copy of the selection gets
+// one, and it is its own state so it survives the selection clearing underneath
+// it - the copy button that used to carry this message disappears with the
+// selection, which is why it was never visible.
+function bulkCopyNoticeFor(mode, copied, count) {
+  if (!copied || mode !== "selected") return "";
+  var n = Number(count || 0);
+  return n > 0 ? "\u2713 \u062A\u0645 \u0627\u0644\u0646\u0633\u062E (" + n + ")" : "\u2713 \u062A\u0645 \u0627\u0644\u0646\u0633\u062E";
 }
 function buildFullOrderView(orderItem, cachedEntry) {
   var _orderItem$raw, _cachedEntry$detail, _cachedEntry$deliveri, _cachedEntry$deliveri2, _cachedEntry$detail2, _orderItem$raw2, _orderItem$instructio, _orderItem$raw3, _ref2, _ref3, _ref4, _dOrder$order_value, _orderItem$raw4, _orderItem$raw5, _ref5, _ref6, _ref7, _dOrder$order_value2, _orderItem$raw6, _orderItem$raw7, _orderItem$raw8, _orderItem$raw9, _orderItem$raw0, _orderItem$raw1, _orderItem$raw10, _orderItem$raw11, _orderItem$raw12, _orderItem$raw13, _dOrder$detail, _cachedEntry$detail3, _ref11, _ref12, _ref13, _dOrder$order_value3, _orderItem$raw14, _orderItem$raw15, _dOrder$total_volume, _dOrder$total_weight, _dOrder$subtotal, _dOrder$delivery_fee, _dOrder$detail$cod_pa, _dOrder$detail2, _dOrder$detail$cod_co, _dOrder$detail3, _orderItem$raw16, _orderItem$raw17, _dOrder$estimations, _ref14, _ref15, _ref16, _ref17, _ref18, _ref19, _dOrder$manhattan_dis, _dOrder$estimations2, _dteObj$bike, _dteObj$car, _orderItem$raw18, _orderItem$raw19, _ref20, _ref21, _dOrder$detail$prep_d, _dOrder$detail4, _ref22, _ref23, _dOrder$estimated_cou, _dOrder$estimations3, _cachedEntry$notes, _cachedEntry$detail$o, _cachedEntry$detail$o2, _orderItem$instructio2, _orderItem$instructio3;
@@ -1987,18 +1489,6 @@ function buildFullOrderView(orderItem, cachedEntry) {
     utilization: (orderItem === null || orderItem === void 0 || (_orderItem$raw12 = orderItem.raw) === null || _orderItem$raw12 === void 0 ? void 0 : _orderItem$raw12.capacity) !== undefined && (orderItem === null || orderItem === void 0 || (_orderItem$raw13 = orderItem.raw) === null || _orderItem$raw13 === void 0 ? void 0 : _orderItem$raw13.capacity) !== null ? "".concat(orderItem.raw.capacity, "%") : "-",
     events: []
   }];
-  // The headline status is the delivery's own status, not the order's. An order
-  // that was re-opened or split carries an order-level status that can sit
-  // behind its live delivery, and the row on the board reads the delivery, so
-  // the two must not be able to disagree. Only a panel with no delivery record
-  // at all falls back to the order status (the fallback delivery above already
-  // carries it).
-  var headlineDelivery = pickHeadlineDelivery(structuredDeliveries, orderItem);
-  if (headlineDelivery && headlineDelivery.status) status = headlineDelivery.status;
-  var headlineDeliveryIndex = headlineDelivery ? structuredDeliveries.indexOf(headlineDelivery) : -1;
-  var statusScope = structuredDeliveries.length > 1 && headlineDeliveryIndex >= 0
-    ? "Delivery " + (headlineDeliveryIndex + 1) + " of " + structuredDeliveries.length
-    : "";
   var rawItems = Array.isArray(dOrder === null || dOrder === void 0 || (_dOrder$detail = dOrder.detail) === null || _dOrder$detail === void 0 ? void 0 : _dOrder$detail.order_items) ? dOrder.detail.order_items : Array.isArray(dOrder === null || dOrder === void 0 ? void 0 : dOrder.order_items) ? dOrder.order_items : Array.isArray(dOrder === null || dOrder === void 0 ? void 0 : dOrder.items) ? dOrder.items : Array.isArray(cachedEntry === null || cachedEntry === void 0 || (_cachedEntry$detail3 = cachedEntry.detail) === null || _cachedEntry$detail3 === void 0 ? void 0 : _cachedEntry$detail3.order_items) ? cachedEntry.detail.order_items : [];
   var items = rawItems.map(function (it, idx) {
     var _ref8, _it$quantity, _it$volume, _it$weight, _ref9, _ref0, _it$price, _ref1, _ref10, _it$price2;
@@ -2127,7 +1617,6 @@ function buildFullOrderView(orderItem, cachedEntry) {
     hasDetailLoaded: Boolean(hasValidDetailObj || (cachedEntry === null || cachedEntry === void 0 ? void 0 : cachedEntry.notFound)),
     isNotFound: Boolean((cachedEntry === null || cachedEntry === void 0 ? void 0 : cachedEntry.notFound) && !hasValidDetailObj && rawDeliveries.length === 0),
     status: status,
-    statusScope: statusScope,
     statusSinceStr: statusSinceStr,
     platformName: platformName,
     vendorCode: vendorCode,
@@ -3455,10 +2944,6 @@ function App() {
                   // parse. It is sent by the same code that reads the bundle, so it is
                   // authoritative for what this tab understands.
                   dashVersion: APP_VERSION,
-                  // Only ask a feeder for the parts shape once that feeder has
-                  // said it can write it. An older feeder is never asked, so it
-                  // keeps writing the old bundle and the board stays populated.
-                  bundleShape: (window.HurrierBundleParts && window.HurrierBundleParts.feederSupportsParts()) ? "parts-v1" : "",
                   lastSeen: Date.now()
                 })
               });
@@ -3653,26 +3138,6 @@ function App() {
       console.error("Realtime listener error:", err);
       setConnectionStatus("error");
     };
-    // v11.0: read the parts node instead of the whole bundle. The bundle object
-    // handed to applyBundleToState is the same shape as before, so nothing below
-    // this line changes. If the session's feeder is still on an older build and
-    // never writes the parts node, the controller falls back to the old bundle.
-    var partsController = null;
-    try {
-      partsController = window.HurrierBundleParts.attachBundlePartsController({
-        firebase: window.firebase,
-        sessionId: sessionId,
-        onBundle: applyBundleToState
-      });
-    } catch (partsErr) {
-      console.error("Parts controller init error:", partsErr);
-    }
-    window.__partsController = partsController;
-    if (partsController) {
-      return function () {
-        partsController.detach();
-      };
-    }
     bundleRef.on("value", onBundleValue, onBundleError);
     return function () {
       return bundleRef.off("value", onBundleValue);
@@ -4235,17 +3700,17 @@ function App() {
   var formatFollowupBlock = useCallback(function (item, phoneStr) {
     return ltrLines(["\uD83D\uDCE6 ".concat(item.id), "\uD83C\uDFEA ".concat(item.vendor, " (VO #").concat(item.vo, ")"), "\uD83C\uDFCD\uFE0F ".concat(item.courier), "\uD83D\uDCF1 ".concat(phoneStr || "غير مسجل"), "\u23F0 Delay: ".concat(item.deadline), "\uD83D\uDCCD ".concat(item.status)]);
   }, []);
-    var handleCopyBulkFollowup = useCallback(/*#__PURE__*/function () {
-    var _ref41 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee18(mode, itemsList) {
+  var handleCopyBulkFollowup = useCallback(/*#__PURE__*/function () {
+    var _ref40 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17(mode, itemsList) {
       var phoneByUid, blocks, copied;
-      return _regenerator().w(function (_context20) {
-        while (1) switch (_context20.n) {
+      return _regenerator().w(function (_context19) {
+        while (1) switch (_context19.n) {
           case 0:
             if (!(!Array.isArray(itemsList) || itemsList.length === 0)) {
-              _context20.n = 1;
+              _context19.n = 1;
               break;
             }
-            return _context20.a(2);
+            return _context19.a(2);
           case 1:
             setCopyingFollowupState("loading:".concat(mode));
             // All the needed phone-number lookups are kicked off together instead of one
@@ -4257,43 +3722,43 @@ function App() {
             // that the tap's gesture is gone and the copy silently fails, so a phone that is
             // not back in time just prints as "غير مسجل", as it already does when unknown.
             phoneByUid = {};
-            _context20.n = 2;
+            _context19.n = 2;
             return withinLookupBudget(Promise.all(itemsList.map(/*#__PURE__*/function () {
-              var _ref42 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17(item) {
-                var phone, _fetched$normalized2, fetched, cObj;
-                return _regenerator().w(function (_context19) {
-                  while (1) switch (_context19.n) {
+              var _ref41 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16(item) {
+                var phone, _fetched$normalized, fetched, cObj;
+                return _regenerator().w(function (_context18) {
+                  while (1) switch (_context18.n) {
                     case 0:
                       phone = phoneFromKnownCouriers(item);
                       if (!(!phone && item.courierId)) {
-                        _context19.n = 2;
+                        _context18.n = 2;
                         break;
                       }
-                      _context19.n = 1;
+                      _context18.n = 1;
                       return fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
                     case 1:
-                      fetched = _context19.v;
+                      fetched = _context18.v;
                       cObj = unwrapCourierRecord(fetched);
-                      phone = normalizeText((fetched === null || fetched === void 0 || (_fetched$normalized2 = fetched.normalized) === null || _fetched$normalized2 === void 0 ? void 0 : _fetched$normalized2.phone) || cObj.phone_number || cObj.mobile || cObj.phone || "");
+                      phone = normalizeText((fetched === null || fetched === void 0 || (_fetched$normalized = fetched.normalized) === null || _fetched$normalized === void 0 ? void 0 : _fetched$normalized.phone) || cObj.phone_number || cObj.mobile || cObj.phone || "");
                     case 2:
                       if (phone) phoneByUid[item.uid] = phone;
                     case 3:
-                      return _context19.a(2);
+                      return _context18.a(2);
                   }
-                }, _callee17);
+                }, _callee16);
               }));
-              return function (_x14) {
-                return _ref42.apply(this, arguments);
+              return function (_x12) {
+                return _ref41.apply(this, arguments);
               };
             }())));
           case 2:
             blocks = itemsList.map(function (item) {
               return formatFollowupBlock(item, phoneByUid[item.uid] || phoneFromKnownCouriers(item));
             });
-            _context20.n = 3;
+            _context19.n = 3;
             return copyToClipboard("bulk:".concat(mode), blocks.join("\n\n--------------------\n\n"));
           case 3:
-            copied = _context20.v;
+            copied = _context19.v;
             setCopyingFollowupState(copied ? "done:".concat(mode, ":").concat(itemsList.length) : "");
             setSelectedOrderUids(function (prev) {
               return selectionAfterBulkCopy(mode, copied, prev);
@@ -4304,12 +3769,12 @@ function App() {
               setBulkCopyNotice("");
             }, 2500);
           case 4:
-            return _context20.a(2);
+            return _context19.a(2);
         }
-      }, _callee18);
+      }, _callee17);
     }));
-    return function (_x12, _x13) {
-      return _ref41.apply(this, arguments);
+    return function (_x10, _x11) {
+      return _ref40.apply(this, arguments);
     };
   }(), [knownCouriersMeta, phoneFromKnownCouriers, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]);
 
@@ -4318,14 +3783,14 @@ function App() {
   // to that tab would only show an empty screen stuck "loading" forever. Left as a no-op
   // (rather than deleting every button that calls it) to avoid touching unrelated JSX.
   var handleJumpToCompletedOrderSearch = useCallback(function () {}, []);
-  var handleForceRefreshCompletedArchive = useCallback(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19() {
+  var handleForceRefreshCompletedArchive = useCallback(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee18() {
     var _t12;
-    return _regenerator().w(function (_context21) {
-      while (1) switch (_context21.p = _context21.n) {
+    return _regenerator().w(function (_context20) {
+      while (1) switch (_context20.p = _context20.n) {
         case 0:
           setIsCompletedLoading(true);
-          _context21.p = 1;
-          _context21.n = 2;
+          _context20.p = 1;
+          _context20.n = 2;
           return dbFetch("/config/completed_force_sync_req", {
             method: "PUT",
             headers: {
@@ -4336,15 +3801,15 @@ function App() {
             })
           });
         case 2:
-          _context21.n = 4;
+          _context20.n = 4;
           break;
         case 3:
-          _context21.p = 3;
-          _t12 = _context21.v;
+          _context20.p = 3;
+          _t12 = _context20.v;
         case 4:
-          return _context21.a(2);
+          return _context20.a(2);
       }
-    }, _callee19, null, [[1, 3]]);
+    }, _callee18, null, [[1, 3]]);
   })), [dbFetch]);
   var handleResetCompletedFilter = useCallback(function () {
     setCompletedFilterMode("rolling");
@@ -4357,33 +3822,33 @@ function App() {
     setCompletedPage(1);
   }, []);
   var handleFetchCustomCompletedRange = useCallback(/*#__PURE__*/function () {
-    var _ref44 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee20(e) {
+    var _ref43 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19(e) {
       var fromMs, toMs, reqId, attempt, res, data, mapped, _t13;
-      return _regenerator().w(function (_context22) {
-        while (1) switch (_context22.p = _context22.n) {
+      return _regenerator().w(function (_context21) {
+        while (1) switch (_context21.p = _context21.n) {
           case 0:
             if (e) e.preventDefault();
             fromMs = parseCairoDateTimeToMs(customCompletedDate, customFromTime);
             toMs = parseCairoDateTimeToMs(customCompletedDate, customToTime) + 59999;
             if (!(!fromMs || !toMs || toMs < fromMs)) {
-              _context22.n = 1;
+              _context21.n = 1;
               break;
             }
             setCustomRangeMeta({
               label: "",
               error: "يرجى التأكد أن وقت (إلى) يأتي بعد وقت (من)."
             });
-            return _context22.a(2);
+            return _context21.a(2);
           case 1:
             if (!(toMs - fromMs > 2.5 * 3600 * 1000)) {
-              _context22.n = 2;
+              _context21.n = 2;
               break;
             }
             setCustomRangeMeta({
               label: "",
               error: "أقصى مدة للفترة المخصصة هي ساعتان ونصف لتخفيف الضغط على السيرفر."
             });
-            return _context22.a(2);
+            return _context21.a(2);
           case 2:
             reqId = "cr_".concat(Date.now());
             setIsCustomRangeLoading(true);
@@ -4392,8 +3857,8 @@ function App() {
               error: ""
             });
             setCompletedPage(1);
-            _context22.p = 3;
-            _context22.n = 4;
+            _context21.p = 3;
+            _context21.n = 4;
             return dbFetch("/config/completed_range_reqs/".concat(encodeURIComponent(sessionId)), {
               method: "PUT",
               headers: {
@@ -4413,56 +3878,56 @@ function App() {
             attempt = 0;
           case 5:
             if (!(attempt < 26)) {
-              _context22.n = 10;
+              _context21.n = 10;
               break;
             }
-            _context22.n = 6;
+            _context21.n = 6;
             return new Promise(function (r) {
               return setTimeout(r, 550);
             });
           case 6:
-            _context22.n = 7;
+            _context21.n = 7;
             return dbFetch("/session_bundles/comp_range_".concat(encodeURIComponent(sessionId)));
           case 7:
-            res = _context22.v;
+            res = _context21.v;
             if (!res.ok) {
-              _context22.n = 9;
+              _context21.n = 9;
               break;
             }
-            _context22.n = 8;
+            _context21.n = 8;
             return res.json();
           case 8:
-            data = _context22.v;
+            data = _context21.v;
             if (!(data && data.reqId === reqId)) {
-              _context22.n = 9;
+              _context21.n = 9;
               break;
             }
             mapped = (Array.isArray(data.records) ? data.records : []).map(mapHurrierCompletedRecord).filter(function (item) {
               return !item.orderStatus.includes("cancel");
             });
             setCustomRangeOrders(mapped);
-            return _context22.a(3, 10);
+            return _context21.a(3, 10);
           case 9:
             attempt++;
-            _context22.n = 5;
+            _context21.n = 5;
             break;
           case 10:
-            _context22.n = 12;
+            _context21.n = 12;
             break;
           case 11:
-            _context22.p = 11;
-            _t13 = _context22.v;
+            _context21.p = 11;
+            _t13 = _context21.v;
           case 12:
-            _context22.p = 12;
+            _context21.p = 12;
             setIsCustomRangeLoading(false);
-            return _context22.f(12);
+            return _context21.f(12);
           case 13:
-            return _context22.a(2);
+            return _context21.a(2);
         }
-      }, _callee20, null, [[3, 11, 12, 13]]);
+      }, _callee19, null, [[3, 11, 12, 13]]);
     }));
-    return function (_x15) {
-      return _ref44.apply(this, arguments);
+    return function (_x13) {
+      return _ref43.apply(this, arguments);
     };
   }(), [customCompletedDate, customFromTime, customToTime, sessionId, selectedZoneIds, dbFetch]);
   var matchesZoneFilter = useCallback(function (item) {
@@ -4601,7 +4066,16 @@ function App() {
       var userIdMatched = cleanDigits.length >= 3 && cUserId && cUserId.includes(cleanDigits);
       return String(d.id || "").toLowerCase().includes(q) || String(d.orderCode || "").toLowerCase().includes(q) || String(d.vo || "").toLowerCase().includes(q) || String(d.vendor || "").toLowerCase().includes(q) || String(d.courier || "").toLowerCase().includes(q) || String(d.courierId || "").toLowerCase().includes(q) || String(d.zone || "").toLowerCase().includes(q) || phoneMatched || userIdMatched;
     });
-    return sortDeliveriesForMode(orderSortMode, list, Date.now());
+    if (orderSortMode === "live_first") {
+      var recentCutoff = Date.now() - 18 * 3600 * 1000;
+      return _toConsumableArray(list).sort(function (a, b) {
+        var aRecent = a.placedMs >= recentCutoff ? 1 : 0;
+        var bRecent = b.placedMs >= recentCutoff ? 1 : 0;
+        if (aRecent !== bRecent) return bRecent - aRecent;
+        return (a.deadlineMs || 0) - (b.deadlineMs || 0);
+      });
+    }
+    return list;
   }, [baseTabDeliveries, activeQuickFilter, activeStatusFilter, selectedMartBranch, searchQuery, knownCouriersMeta, matchesCategoryFilter, matchesStatusFilter, matchesMartBranchFilter, orderSortMode]);
   var effectiveTabCounts = useMemo(function () {
     var counts = {
@@ -4719,10 +4193,10 @@ function App() {
       return;
     }
     var cancelled = false;
-    var timer = setTimeout(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee21() {
+    var timer = setTimeout(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee20() {
       var reqAt, attempt, res, data, mappedItem, _t14;
-      return _regenerator().w(function (_context23) {
-        while (1) switch (_context23.p = _context23.n) {
+      return _regenerator().w(function (_context22) {
+        while (1) switch (_context22.p = _context22.n) {
           case 0:
             setDirectCompletedLookup({
               query: cleanCode,
@@ -4730,9 +4204,9 @@ function App() {
               status: "",
               orderItem: null
             });
-            _context23.p = 1;
+            _context22.p = 1;
             reqAt = Date.now();
-            _context23.n = 2;
+            _context22.n = 2;
             return dbFetch("/config/completed_id_reqs/".concat(encodeURIComponent(safeLookupKey)), {
               method: "PUT",
               headers: {
@@ -4747,40 +4221,40 @@ function App() {
             attempt = 0;
           case 3:
             if (!(attempt < 15)) {
-              _context23.n = 10;
+              _context22.n = 10;
               break;
             }
             if (!cancelled) {
-              _context23.n = 4;
+              _context22.n = 4;
               break;
             }
-            return _context23.a(2);
+            return _context22.a(2);
           case 4:
-            _context23.n = 5;
+            _context22.n = 5;
             return new Promise(function (r) {
               return setTimeout(r, 500);
             });
           case 5:
             if (!cancelled) {
-              _context23.n = 6;
+              _context22.n = 6;
               break;
             }
-            return _context23.a(2);
+            return _context22.a(2);
           case 6:
-            _context23.n = 7;
+            _context22.n = 7;
             return dbFetch("/session_bundles/comp_id_".concat(encodeURIComponent(safeLookupKey)));
           case 7:
-            res = _context23.v;
+            res = _context22.v;
             if (!res.ok) {
-              _context23.n = 9;
+              _context22.n = 9;
               break;
             }
-            _context23.n = 8;
+            _context22.n = 8;
             return res.json();
           case 8:
-            data = _context23.v;
+            data = _context22.v;
             if (!(data && data.code === cleanCode && Number(data.updatedAt || 0) >= reqAt - 3000)) {
-              _context23.n = 9;
+              _context22.n = 9;
               break;
             }
             if (!data.found) {
@@ -4799,10 +4273,10 @@ function App() {
                 orderItem: mappedItem
               });
             }
-            return _context23.a(2);
+            return _context22.a(2);
           case 9:
             attempt++;
-            _context23.n = 3;
+            _context22.n = 3;
             break;
           case 10:
             if (!cancelled) {
@@ -4812,11 +4286,11 @@ function App() {
                 });
               });
             }
-            _context23.n = 12;
+            _context22.n = 12;
             break;
           case 11:
-            _context23.p = 11;
-            _t14 = _context23.v;
+            _context22.p = 11;
+            _t14 = _context22.v;
             if (!cancelled) {
               setDirectCompletedLookup(function (prev) {
                 return _objectSpread(_objectSpread({}, prev), {}, {
@@ -4825,9 +4299,9 @@ function App() {
               });
             }
           case 12:
-            return _context23.a(2);
+            return _context22.a(2);
         }
-      }, _callee21, null, [[1, 11]]);
+      }, _callee20, null, [[1, 11]]);
     })), 350);
     return function () {
       cancelled = true;
@@ -4907,9 +4381,9 @@ function App() {
     });
   }, [searchQuery, activeCouriersList]);
   var getZoneDelayInfo = useCallback(function (zoneId, zsObj) {
-    var _ref46, _zsObj$delay, _zsObj$zone_delay;
+    var _ref45, _zsObj$delay, _zsObj$zone_delay;
     var st = (zsObj === null || zsObj === void 0 ? void 0 : zsObj.stat) || {};
-    var spStatDelay = Math.round(Number((_ref46 = (_zsObj$delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.delay) !== null && _zsObj$delay !== void 0 ? _zsObj$delay : st.delay) !== null && _ref46 !== void 0 ? _ref46 : 0) * 10) / 10;
+    var spStatDelay = Math.round(Number((_ref45 = (_zsObj$delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.delay) !== null && _zsObj$delay !== void 0 ? _zsObj$delay : st.delay) !== null && _ref45 !== void 0 ? _ref45 : 0) * 10) / 10;
     var parentZoneDelay = Math.round(Number((_zsObj$zone_delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.zone_delay) !== null && _zsObj$zone_delay !== void 0 ? _zsObj$zone_delay : 0) * 10) / 10;
     var effectiveDelay = spStatDelay > 0 ? spStatDelay : parentZoneDelay;
     return {
@@ -6026,7 +5500,7 @@ function App() {
         });
       },
       className: "px-2.5 py-1 rounded border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 font-semibold"
-    }, sortModeLabel(orderSortMode)), /*#__PURE__*/React.createElement("button", {
+    }, orderSortMode === "hurrier_order" ? "Order: Hurrier Default" : "Order: Live Today First"), /*#__PURE__*/React.createElement("button", {
       type: "button",
       onClick: function onClick() {
         return setMobileViewMode(function (prev) {
@@ -6157,7 +5631,7 @@ function App() {
         });
       },
       className: "px-2.5 py-1.5 rounded border border-gray-300 bg-white text-gray-700 font-semibold"
-    }, sortModeLabel(orderSortMode)), /*#__PURE__*/React.createElement("button", {
+    }, orderSortMode === "hurrier_order" ? "Order: Hurrier Default" : "Order: Live Today First"), /*#__PURE__*/React.createElement("button", {
       type: "button",
       onClick: function onClick() {
         return setMobileViewMode(function (prev) {
@@ -6642,10 +6116,10 @@ function App() {
         });
       }
     });
-    Object.entries(knownCouriersMeta || {}).forEach(function (_ref47) {
-      var _ref48 = _slicedToArray(_ref47, 2),
-        cid = _ref48[0],
-        meta = _ref48[1];
+    Object.entries(knownCouriersMeta || {}).forEach(function (_ref46) {
+      var _ref47 = _slicedToArray(_ref46, 2),
+        cid = _ref47[0],
+        meta = _ref47[1];
       if (!meta) return;
       var mPhone = normalizePhoneDigits(meta.phone || "");
       var phoneMatch = qPhone.core10 && mPhone.core10 === qPhone.core10 || qPhone.rawDigits.length >= 7 && mPhone.rawDigits.includes(qPhone.rawDigits);
@@ -7765,7 +7239,7 @@ function App() {
     className: "pb-3 text-sm font-bold border-b-2 transition-colors ".concat(detailModalTab === "Order Items" ? "border-blue-600 text-blue-600" : "border-transparent text-gray-600 hover:text-gray-900")
   }, "Order Items ", selectedOrderFullView.items.length)), detailModalTab === "Deliveries" ? /*#__PURE__*/React.createElement("div", {
     className: "p-4 sm:p-5 space-y-5"
-  }, selectedOrderFullView.structuredDeliveries.map(function (del, delIdx) {
+  }, selectedOrderFullView.structuredDeliveries.map(function (del) {
     return /*#__PURE__*/React.createElement("div", {
       key: del.id,
       className: "border border-gray-200 rounded-xl overflow-hidden"
@@ -7773,7 +7247,7 @@ function App() {
       className: "px-4 py-3 bg-[#f1f5fb] border-b border-gray-200 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs"
     }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
       className: "text-gray-500"
-    }, selectedOrderFullView.structuredDeliveries.length > 1 ? "Delivery ".concat(delIdx + 1, " of ").concat(selectedOrderFullView.structuredDeliveries.length, " \u00B7 Status") : "Status"), /*#__PURE__*/React.createElement("div", {
+    }, "Status"), /*#__PURE__*/React.createElement("div", {
       className: "font-bold text-sm mt-0.5 ".concat(del.isCancelledDelivery ? "text-red-700" : "text-gray-900")
     }, del.status)), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
       className: "text-gray-500"
@@ -7939,9 +7413,7 @@ function App() {
     className: "text-right"
   }, /*#__PURE__*/React.createElement("div", {
     className: "font-semibold text-gray-700"
-  }, selectedOrderFullView.status), selectedOrderFullView.statusScope && /*#__PURE__*/React.createElement("div", {
-    className: "text-[11px] text-gray-500 mt-0.5"
-  }, selectedOrderFullView.statusScope), selectedOrderFullView.statusSinceStr && /*#__PURE__*/React.createElement("div", {
+  }, selectedOrderFullView.status), selectedOrderFullView.statusSinceStr && /*#__PURE__*/React.createElement("div", {
     className: "text-[11px] text-gray-500 mt-0.5"
   }, "(", selectedOrderFullView.statusSinceStr, ")"))), /*#__PURE__*/React.createElement("div", {
     className: "py-3 flex items-center justify-between gap-2"
@@ -8432,9 +7904,9 @@ function App() {
       style: headR
     }, "of those look real"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "of those split"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref49) {
-      var st = _ref49.st,
-        a = _ref49.a;
+    }, "of those split"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref48) {
+      var st = _ref48.st,
+        a = _ref48.a;
       return /*#__PURE__*/React.createElement("tr", {
         key: st
       }, /*#__PURE__*/React.createElement("td", {
@@ -8536,9 +8008,9 @@ function App() {
       style: headR
     }, "Projected dropped"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "Split legs pulled in"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref50) {
-      var st = _ref50.st,
-        a = _ref50.a;
+    }, "Split legs pulled in"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref49) {
+      var st = _ref49.st,
+        a = _ref49.a;
       return /*#__PURE__*/React.createElement("tr", {
         key: st
       }, /*#__PURE__*/React.createElement("td", {
@@ -8761,9 +8233,9 @@ function App() {
       style: headR
     }, "Page cap hit"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "Integrity"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref51) {
-      var st = _ref51.st,
-        a = _ref51.a;
+    }, "Integrity"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref50) {
+      var st = _ref50.st,
+        a = _ref50.a;
       return /*#__PURE__*/React.createElement("tr", {
         key: st
       }, /*#__PURE__*/React.createElement("td", {
@@ -8793,9 +8265,9 @@ function App() {
       style: headR
     }, "Name only, no id"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "Other zones only"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref52) {
-      var st = _ref52.st,
-        a = _ref52.a;
+    }, "Other zones only"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref51) {
+      var st = _ref51.st,
+        a = _ref51.a;
       return /*#__PURE__*/React.createElement("tr", {
         key: st
       }, /*#__PURE__*/React.createElement("td", {
@@ -8868,10 +8340,10 @@ function App() {
       style: headR
     }, "Name only today"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "Other zones today"))), /*#__PURE__*/React.createElement("tbody", null, rollSessions.map(function (_ref53) {
-      var _ref54 = _slicedToArray(_ref53, 2),
-        sid = _ref54[0],
-        sess = _ref54[1];
+    }, "Other zones today"))), /*#__PURE__*/React.createElement("tbody", null, rollSessions.map(function (_ref52) {
+      var _ref53 = _slicedToArray(_ref52, 2),
+        sid = _ref53[0],
+        sess = _ref53[1];
       var t = zeroCounts();
       Object.values(sess && sess.statuses || {}).forEach(function (st) {
         Object.keys(t).forEach(function (k) {
@@ -8912,350 +8384,5 @@ function App() {
 var root = ReactDOM.createRoot(document.getElementById("root"));
 root.render(/*#__PURE__*/React.createElement(App, null));
   </script>
-<script>
-/*
- * Staging side-by-side panel (v11.0-test, staging only)
- *
- * Sits on top of the parts dashboard and answers three questions at a glance:
- *   1. is the parts copy alive and current? (age, digest, resyncs)
- *   2. does it hold the same orders as the live board? (counts and per-order tab)
- *   3. what is actually changing on the board? (the feeder's field histogram)
- *
- * It reads the live board's own session node to compare against, so it needs the
- * live dashboard open in another tab of the same browser, signed in with the
- * same account and the same zones.
- *
- * Nothing here is part of the product change. It is a test instrument and it is
- * only ever loaded by the staging page.
- */
-(function (global) {
-  "use strict";
-
-  var POLL_SESSIONS_MS = 30000;
-  var LIVE_ROOT = "/session_bundles";
-  var PARTS_SUBTREE = "v11";
-
-  function el(tag, style, text) {
-    var node = document.createElement(tag);
-    if (style) node.setAttribute("style", style);
-    if (text != null) node.textContent = text;
-    return node;
-  }
-
-  function fmtAge(ms) {
-    if (!ms || ms < 0) return "—";
-    var s = Math.round(ms / 1000);
-    if (s < 60) return s + " ث";
-    var m = Math.floor(s / 60);
-    return m + " د " + (s % 60) + " ث";
-  }
-
-  // Counts and order -> tab map out of either bundle shape the live board can
-  // be publishing: an array per tab, or an object keyed by the delivery id.
-  function readLiveTabs(bundle) {
-    var out = { counts: {}, idTab: {} };
-    if (!bundle || !bundle.tabRecords) return out;
-    var tabs = Object.keys(bundle.tabRecords);
-    for (var i = 0; i < tabs.length; i++) {
-      var tab = tabs[i];
-      var recs = bundle.tabRecords[tab];
-      var n = 0;
-      if (Array.isArray(recs)) {
-        for (var j = 0; j < recs.length; j++) {
-          var r = recs[j];
-          var id = r && r.id != null ? String(r.id) : "";
-          if (id) out.idTab[id] = tab;
-          n += 1;
-        }
-      } else if (recs && typeof recs === "object") {
-        var keys = Object.keys(recs);
-        for (var k = 0; k < keys.length; k++) {
-          var rec = recs[keys[k]];
-          var rid = rec && rec.id != null ? String(rec.id) : keys[k];
-          if (rid) out.idTab[rid] = tab;
-          n += 1;
-        }
-      }
-      out.counts[tab] = n;
-    }
-    return out;
-  }
-
-  function readPartsTabs(tree) {
-    var out = { counts: {}, idTab: {}, parts: 0 };
-    if (!tree || !tree.parts) return out;
-    var ids = Object.keys(tree.parts);
-    out.parts = ids.length;
-    for (var i = 0; i < ids.length; i++) {
-      var entry = tree.parts[ids[i]] || {};
-      var live = entry.l || {};
-      var tab = String(live.status || "");
-      if (!tab) continue;
-      out.counts[tab] = (out.counts[tab] || 0) + 1;
-      out.idTab[ids[i]] = tab;
-    }
-    return out;
-  }
-
-  function sameZoneSet(a, b) {
-    if (!Array.isArray(a) || !Array.isArray(b)) return false;
-    if (a.length !== b.length) return false;
-    var sa = a.map(Number).sort(function (x, y) { return x - y; });
-    var sb = b.map(Number).sort(function (x, y) { return x - y; });
-    for (var i = 0; i < sa.length; i++) if (sa[i] !== sb[i]) return false;
-    return true;
-  }
-
-  function start(options) {
-    var opts = options || {};
-    if (!global.firebase || !global.HurrierBundleParts) return null;
-    var db = global.firebase.database();
-
-    var panel = el(
-      "div",
-      "position:fixed;left:10px;bottom:10px;z-index:2147483000;background:#0f172a;color:#e2e8f0;" +
-        "font:12px/1.5 -apple-system,Segoe UI,Arial,sans-serif;direction:rtl;text-align:right;" +
-        "padding:10px 12px;border-radius:10px;max-width:360px;box-shadow:0 6px 24px rgba(0,0,0,.35);" +
-        "border:1px solid #1e293b"
-    );
-    var head = el("div", "display:flex;align-items:center;gap:6px;justify-content:space-between");
-    var dot = el("span", "width:9px;height:9px;border-radius:50%;background:#64748b;display:inline-block;flex:0 0 auto");
-    var title = el("span", "font-weight:700;font-size:12px", "نسخة القطع (تجربة)");
-    var toggle = el("span", "cursor:pointer;color:#94a3b8;font-size:11px", "إخفاء");
-    head.appendChild(dot);
-    head.appendChild(title);
-    head.appendChild(toggle);
-    var body = el("div", "margin-top:6px");
-    panel.appendChild(head);
-    panel.appendChild(body);
-    document.body.appendChild(panel);
-
-    var collapsed = false;
-    toggle.addEventListener("click", function () {
-      collapsed = !collapsed;
-      body.style.display = collapsed ? "none" : "block";
-      toggle.textContent = collapsed ? "إظهار" : "إخفاء";
-    });
-
-    var state = {
-      sessionId: "",
-      partsTree: null,
-      partsAt: 0,
-      liveId: "",
-      liveBundle: null,
-      liveAt: 0,
-      liveRef: null,
-      sameZones: null,
-      sessionsTimer: null,
-      renderTimer: null
-    };
-
-    function row(label, value, colour) {
-      var line = el("div", "display:flex;gap:8px;justify-content:space-between");
-      line.appendChild(el("span", "color:#94a3b8", label));
-      line.appendChild(el("span", "font-weight:600;color:" + (colour || "#e2e8f0"), value));
-      return line;
-    }
-
-    function render() {
-      body.innerHTML = "";
-      var now = Date.now();
-      var meta = (state.partsTree && state.partsTree.meta) || {};
-      var parts = readPartsTabs(state.partsTree);
-      var age = meta.updatedAt ? now - Number(meta.updatedAt) : 0;
-      var cycle = Number(meta.cycleDurationMs || 0) || 10000;
-      var declared = String(meta.digest || "");
-      var computed = state.partsTree ? global.HurrierBundleParts.digestOfTree(state.partsTree) : "";
-      var digestOk = Boolean(declared) && declared === computed;
-
-      var health = "سليمة";
-      var colour = "#22c55e";
-      if (!state.partsTree) {
-        health = "مفيش بيانات";
-        colour = "#94a3b8";
-      } else if (!declared) {
-        health = "من غير خلاصة";
-        colour = "#f59e0b";
-      } else if (!digestOk) {
-        health = "خلاصة مختلفة";
-        colour = "#ef4444";
-      } else if (age > Math.max(cycle * 3, 45000)) {
-        health = "متأخرة";
-        colour = "#f59e0b";
-      }
-      dot.style.background = colour;
-
-      body.appendChild(row("الحالة", health + (age ? " · " + fmtAge(age) : ""), colour));
-      body.appendChild(
-        row(
-          "أجزاء",
-          parts.parts + " · دورة " + (meta.seq != null ? meta.seq : "—") + " · " + (digestOk ? "خلاصة مطابقة" : "خلاصة مش مطابقة"),
-          digestOk ? "#e2e8f0" : "#ef4444"
-        )
-      );
-      var countLine = ["Active", "Dispatched", "Queued"]
-        .map(function (t) { return t + " " + (parts.counts[t] || 0); })
-        .join(" · ");
-      body.appendChild(row("عندنا", countLine));
-
-      // --- comparison with the live board -----------------------------------
-      if (!state.liveBundle) {
-        body.appendChild(
-          row(
-            "النسخة الحية",
-            state.liveId ? "بتتصل..." : "مش لاقيها: افتح الداشبورد العادي في تاب تاني",
-            "#f59e0b"
-          )
-        );
-      } else {
-        var live = readLiveTabs(state.liveBundle);
-        var liveTotal = 0;
-        Object.keys(live.counts).forEach(function (t) { liveTotal += live.counts[t]; });
-        var partsTotal = 0;
-        Object.keys(parts.counts).forEach(function (t) { partsTotal += parts.counts[t]; });
-        var onlyLive = [];
-        var onlyParts = [];
-        var wrongTab = [];
-        Object.keys(live.idTab).forEach(function (id) {
-          if (!parts.idTab[id]) onlyLive.push(id);
-          else if (parts.idTab[id] !== live.idTab[id]) wrongTab.push(id);
-        });
-        Object.keys(parts.idTab).forEach(function (id) {
-          if (!live.idTab[id]) onlyParts.push(id);
-        });
-        var diffs = onlyLive.length + onlyParts.length + wrongTab.length;
-        body.appendChild(
-          row(
-            "مقارنة بالحية",
-            liveTotal + " ضد " + partsTotal + " · فروق " + diffs,
-            diffs === 0 ? "#22c55e" : "#ef4444"
-          )
-        );
-        if (state.sameZones === false) {
-          body.appendChild(row("زونات", "الزونات مختلفة بين التابين", "#f59e0b"));
-        }
-        var examples = wrongTab.slice(0, 2).map(function (id) {
-          return id + ": عندهم " + live.idTab[id] + " / عندنا " + parts.idTab[id];
-        });
-        if (onlyLive.length) {
-          examples.push("ناقص عندنا " + onlyLive.length + " (مثال " + onlyLive[0] + ")");
-        }
-        if (onlyParts.length) {
-          examples.push("زايد عندنا " + onlyParts.length + " (مثال " + onlyParts[0] + ")");
-        }
-        for (var e = 0; e < examples.length; e++) {
-          body.appendChild(el("div", "color:#fca5a5;font-size:11px;margin-top:2px", examples[e]));
-        }
-        body.appendChild(row("آخر تحديث للحية", fmtAge(state.liveAt ? now - state.liveAt : 0)));
-      }
-
-      // --- what is changing on the board ------------------------------------
-      var fields = (state.partsTree && state.partsTree.diag && state.partsTree.diag.fields) || null;
-      if (fields) {
-        var top = Object.keys(fields)
-          .sort(function (a, b) { return fields[b] - fields[a]; })
-          .slice(0, 3)
-          .map(function (k) { return k.replace(/^(live|core)\./, "") + " " + fields[k]; });
-        body.appendChild(row("أكتر اللي بيتغير", top.join(" · ") || "—"));
-      }
-
-      var ctrl = opts.controller && opts.controller.state ? opts.controller.state() : null;
-      if (ctrl) {
-        body.appendChild(row("إعادة تحميل", String(ctrl.resyncs || 0) + " · اختلافات " + String(ctrl.mismatches || 0)));
-      }
-    }
-
-    function refreshLiveRef() {
-      if (!state.liveId) return;
-      if (state.liveRef) return;
-      state.liveRef = db.ref(LIVE_ROOT + "/" + state.liveId);
-      state.liveRef.on("value", function (snap) {
-        state.liveBundle = snap.val();
-        state.liveAt = Date.now();
-        render();
-      });
-    }
-
-    function pickLiveSession() {
-      db.ref("/active_sessions").once("value").then(function (snap) {
-        var all = snap.val() || {};
-        var mine = all[state.sessionId] || null;
-        var best = null;
-        Object.keys(all).forEach(function (id) {
-          if (id === state.sessionId) return;
-          var s = all[id];
-          if (!s) return;
-          if (Date.now() - Number(s.lastSeen || 0) > 45000) return;
-          if (mine && s.email && mine.email && String(s.email).toLowerCase() !== String(mine.email).toLowerCase()) return;
-          if (!best || Number(s.lastSeen || 0) > Number(best.lastSeen || 0)) {
-            best = s;
-            best.__id = id;
-          }
-        });
-        if (!best) return;
-        if (best.__id !== state.liveId) {
-          if (state.liveRef) {
-            state.liveRef.off();
-            state.liveRef = null;
-            state.liveBundle = null;
-          }
-          state.liveId = best.__id;
-          state.sameZones = mine ? sameZoneSet(mine.zoneIds, best.zoneIds) : null;
-          refreshLiveRef();
-        }
-      }).catch(function () {});
-    }
-
-    function begin() {
-      state.sessionId = String(global.sessionStorage.getItem("hurrier_session_id") || "");
-      if (!state.sessionId) return false;
-      var partsRef = db.ref(LIVE_ROOT + "/" + state.sessionId);
-      partsRef.on("value", function (snap) {
-        var val = snap.val() || {};
-        state.partsTree = val[PARTS_SUBTREE] && val[PARTS_SUBTREE].meta ? val[PARTS_SUBTREE] : null;
-        state.partsAt = Date.now();
-        render();
-      });
-      pickLiveSession();
-      state.sessionsTimer = setInterval(pickLiveSession, POLL_SESSIONS_MS);
-      // The age has to keep climbing when nothing arrives, otherwise a dead
-      // stream would sit there showing the last healthy second it saw.
-      state.tickTimer = setInterval(render, 2000);
-      render();
-      return true;
-    }
-
-    // The dashboard initialises Firebase during its first render, so wait for it
-    // rather than assuming it is there.
-    var tries = 0;
-    var waiter = setInterval(function () {
-      tries += 1;
-      if (tries > 1200) {
-        clearInterval(waiter);
-        return;
-      }
-      if (!global.firebase || !global.firebase.apps || global.firebase.apps.length === 0) return;
-      var auth = global.firebase.auth();
-      if (!auth || !auth.currentUser) return;
-      clearInterval(waiter);
-      begin();
-    }, 500);
-
-    return {
-      stop: function () {
-        clearInterval(waiter);
-        if (state.sessionsTimer) clearInterval(state.sessionsTimer);
-        if (state.tickTimer) clearInterval(state.tickTimer);
-        if (state.liveRef) state.liveRef.off();
-        if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
-      }
-    };
-  }
-
-  var api = { start: start, readLiveTabs: readLiveTabs, readPartsTabs: readPartsTabs };
-  if (typeof module === "object" && module.exports) module.exports = api;
-  global.HurrierStagingPanel = api;
-})(typeof globalThis !== "undefined" ? globalThis : this);
-</script>
 </body>
 </html>
