@@ -1,7 +1,7 @@
 
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
-    const APP_VERSION = "10.48";
+    const APP_VERSION = "10.60";
 
     const asyncClipboardAvailable = () =>
       typeof navigator !== "undefined" &&
@@ -745,6 +745,45 @@
         instructions: [],
         raw: rec
       };
+    }
+
+    // v10.51: the bundle can carry a status's records in two shapes.
+    //   legacy array:  tabRecords/<status> = [rec, rec, ...]   (order is the array order)
+    //   keyed object:  tabRecords/<status> = { <deliveryId>: rec, ... }
+    //                  tabOrder/<status>    = [ <deliveryId>, ... ] in display order
+    // This turns either shape into the same ordered list, so the rest of the app never has
+    // to know which one it received. Records that are in the object but missing from the
+    // order list are appended at the end rather than dropped: a row can arrive a moment
+    // before its id lands in the order list, and hiding it would look like a lost order.
+    function orderTabRecords(recs, orderIds) {
+      if (Array.isArray(recs)) return recs;
+      if (!recs || typeof recs !== "object") return [];
+      const byId = {};
+      const keyOrder = [];
+      Object.keys(recs).forEach((k) => {
+        const v = recs[k];
+        if (!v || typeof v !== "object") return;
+        const id = String(v.id != null && v.id !== "" ? v.id : k);
+        if (!Object.prototype.hasOwnProperty.call(byId, id)) keyOrder.push(id);
+        byId[id] = v;
+      });
+      const out = [];
+      const used = {};
+      if (Array.isArray(orderIds)) {
+        orderIds.forEach((rawId) => {
+          const id = String(rawId);
+          if (used[id]) return;
+          const v = byId[id];
+          if (v) {
+            out.push(v);
+            used[id] = true;
+          }
+        });
+      }
+      const leftovers = keyOrder.filter((id) => !used[id]);
+      leftovers.sort();
+      leftovers.forEach((id) => out.push(byId[id]));
+      return out;
     }
 
     function mapHurrierDeliveryRecord(rec, tabName, idx) {
@@ -1649,6 +1688,18 @@
       const [fetchedTabTotals, setFetchedTabTotals] = useState({});
       const [dataIntegrityByTab, setDataIntegrityByTab] = useState({});
       const [knownCouriersMeta, setKnownCouriersMeta] = useState({});
+      // v10.59: phones the feeder publishes for riders who are holding one of this board's
+      // orders but whose own zone is not one of ours. Phone only, nothing else.
+      const [courierPhoneStats, setCourierPhoneStats] = useState(null);
+      // v10.60: how big the bundle this tab received actually is. The ongoing cost of the
+      // board is bundle size times how often the feeder rewrites it, and the size was the
+      // one number nobody had. Measured from the object we already hold, no extra requests.
+      const [bundleSize, setBundleSize] = useState(null);
+      // v10.53 DIAGNOSTIC ONLY: the feeder's zone-audit counters, plus the shared rollup for
+      // every session it serves. Nothing on this board is filtered or counted by these.
+      const [zoneAudit, setZoneAudit] = useState(null);
+      const [zoneAuditRollup, setZoneAuditRollup] = useState(null);
+      const [isZoneAuditOpen, setIsZoneAuditOpen] = useState(false);
       const [activeViewersList, setActiveViewersList] = useState([]);
       const [isViewersPopoverOpen, setIsViewersPopoverOpen] = useState(false);
       const [dynamicZonesCatalog, setDynamicZonesCatalog] = useState([]);
@@ -2090,6 +2141,21 @@
         return names;
       }, [selectedZoneIds, effectiveZonesCatalog]);
 
+      // v10.58: the names of the zones he actually selected, with nothing added. The list
+      // published as zoneNames can carry a synthetic "manial" entry, which is right for
+      // matching but cannot answer "is this order in one of MY zones".
+      const selectedZoneNamesExact = useMemo(() => {
+        const idSet = new Set(selectedZoneIds.map(Number));
+        return Array.from(
+          new Set(
+            effectiveZonesCatalog
+              .filter((z) => idSet.has(Number(z.id)))
+              .map((z) => normalizeText(z.name).toLowerCase())
+              .filter(Boolean)
+          )
+        );
+      }, [selectedZoneIds, effectiveZonesCatalog]);
+
       const handleDeleteAllowedEmail = async (item) => {
         if (!item?.key || item.email === currentUser?.email) return;
         await dbFetch(`/allowed_emails/${encodeURIComponent(item.key)}`, {
@@ -2120,36 +2186,9 @@
         setIsZoneSetupConfirmed(false);
       }, []);
 
-      // Instant Firebase Shared 2h Completed Archive Hydration on Login/Reload
-      useEffect(() => {
-        if (authState !== "authorized" || !isZoneSetupConfirmed || selectedZoneIds.length === 0) return;
-        let cancelled = false;
-        (async () => {
-          try {
-            const res = await dbFetch("/config/shared_completed_archive");
-            if (!res.ok || cancelled) return;
-            const archiveObj = await res.json();
-            if (archiveObj && typeof archiveObj === "object" && !cancelled) {
-              const cutoff2h = Date.now() - 2 * 3600 * 1000;
-              const rawList = Object.values(archiveObj).filter((v) => v && typeof v === "object");
-              if (rawList.length > 0) {
-                const mappedComp = rawList
-                  .map(mapHurrierCompletedRecord)
-                  .filter(
-                    (item) =>
-                      !item.orderStatus.includes("cancel") &&
-                      item.completedTimestamp >= cutoff2h
-                  );
-                setCompletedOrders((prev) => (prev.length > 0 ? prev : mappedComp));
-                setIsCompletedLoading(false);
-              }
-            }
-          } catch {}
-        })();
-        return () => {
-          cancelled = true;
-        };
-      }, [authState, isZoneSetupConfirmed, selectedZoneIds, dbFetch]);
+      // The Completed Orders archive used to be hydrated here on login. Nothing writes
+      // /config/shared_completed_archive any more (the feeder stopped in v10.35 and the
+      // Completed tab was removed), so the fetch only cost a round trip on every load.
 
       // Send Live Session Heartbeat to Firebase (/active_sessions/{sessionId})
       useEffect(() => {
@@ -2167,7 +2206,24 @@
                 email: currentUser?.email || "",
                 employeeName: employeeName || currentUser?.email || "",
                 zoneIds: selectedZoneIds,
+                // v10.54: the exact names this tab matches zones by, and the two
+                // equivalences it applies, so the feeder can apply the SAME rule instead of
+                // its own. One definition, owned here, and the two sides cannot drift.
+                zoneNames: selectedZoneNames,
+                zoneNamesSelected: selectedZoneNamesExact,
+                zoneNameFlags: {
+                  manial: MANIAL_FAMILY_IDS.some((id) =>
+                    selectedZoneIds.map(Number).includes(id)
+                  ),
+                  tahrir:
+                    selectedZoneIds.map(Number).includes(10022) ||
+                    selectedZoneIds.map(Number).includes(10163)
+                },
                 activeTab,
+                // v10.51: the feeder reads this to decide which bundle shape this tab can
+                // parse. It is sent by the same code that reads the bundle, so it is
+                // authoritative for what this tab understands.
+                dashVersion: APP_VERSION,
                 lastSeen: Date.now()
               })
             });
@@ -2175,12 +2231,15 @@
         };
 
         sendHeartbeat();
-        const timer = setInterval(sendHeartbeat, 8000);
+        // 20 s rather than 8 s: the feeder treats a session as alive while its lastSeen is
+        // under 35 s old (userscript, activeSessions filter), so this is still three missed
+        // beats of headroom, for a third of the writes.
+        const timer = setInterval(sendHeartbeat, 20000);
         return () => {
           cancelled = true;
           clearInterval(timer);
         };
-      }, [authState, isZoneSetupConfirmed, selectedZoneIds, sessionId, currentUser, employeeName, activeTab, dbFetch]);
+      }, [authState, isZoneSetupConfirmed, selectedZoneIds, selectedZoneNames, sessionId, currentUser, employeeName, activeTab, dbFetch]);
 
       // Fetch Session Bundle from Firebase (/session_bundles/{sessionId})
       const applyBundleToState = useCallback((bundle) => {
@@ -2190,6 +2249,23 @@
           }
 
           setConnectionStatus("live");
+          try {
+            const bundleJson = JSON.stringify(bundle);
+            const bytes = new TextEncoder().encode(bundleJson).length;
+            setBundleSize((prev) => ({
+              bytes,
+              at: Number(bundle.updatedAt) || Date.now(),
+              prevBytes:
+                prev && typeof prev.bytes === "number" && prev.bytes !== bytes
+                  ? prev.bytes
+                  : prev
+                  ? prev.prevBytes
+                  : null
+            }));
+          } catch {}
+          setZoneAudit(
+            bundle.zoneAudit && typeof bundle.zoneAudit === "object" ? bundle.zoneAudit : null
+          );
           if (bundle.scriptVersion) {
             setFeederScriptVersion(String(bundle.scriptVersion));
           }
@@ -2203,15 +2279,24 @@
 
           const mappedDeliveries = [];
           const tabRecs = bundle.tabRecords || {};
-          Object.entries(tabRecs).forEach(([tName, recs]) => {
-            if (Array.isArray(recs)) {
-              recs.forEach((r, idx) => {
-                mappedDeliveries.push({
-                  ...mapHurrierDeliveryRecord(r, tName, idx),
-                  tabName: tName
-                });
+          const tabOrder =
+            bundle.tabOrder && typeof bundle.tabOrder === "object" ? bundle.tabOrder : {};
+          // Status groups always render in this order, whatever order the keys happen to
+          // arrive in. With the keyed shape the feeder writes three separate paths, and
+          // nothing should depend on which of them reached Firebase first.
+          const TAB_STATUS_ORDER = ["Active", "Dispatched", "Queued"];
+          const tabNames = Object.keys(tabRecs);
+          const orderedTabNames = TAB_STATUS_ORDER.filter((n) => tabNames.includes(n)).concat(
+            tabNames.filter((n) => !TAB_STATUS_ORDER.includes(n)).sort()
+          );
+          orderedTabNames.forEach((tName) => {
+            const recs = tabRecs[tName];
+            orderTabRecords(recs, tabOrder[tName]).forEach((r, idx) => {
+              mappedDeliveries.push({
+                ...mapHurrierDeliveryRecord(r, tName, idx),
+                tabName: tName
               });
-            }
+            });
           });
           setDeliveries(mappedDeliveries);
 
@@ -2237,6 +2322,27 @@
           setIsCompletedLoading(Boolean(bundle.completedSyncing));
           if (bundle.completedLastSweepAt) {
             setCompletedLastSweepAt(Number(bundle.completedLastSweepAt));
+          }
+          if (bundle.courierPhoneStats && typeof bundle.courierPhoneStats === "object") {
+            setCourierPhoneStats(bundle.courierPhoneStats);
+          }
+          if (bundle.courierPhones && typeof bundle.courierPhones === "object") {
+            const phonesIn = bundle.courierPhones;
+            setKnownCouriersMeta((prev) => {
+              let changed = false;
+              const next = { ...prev };
+              Object.keys(phonesIn).forEach((cid) => {
+                const p = normalizeText(phonesIn[cid] || "");
+                if (!cid || !p) return;
+                if (next[cid] && next[cid].phone === p) return;
+                next[cid] = Object.assign({}, next[cid] || {}, {
+                  courierId: cid,
+                  phone: p
+                });
+                changed = true;
+              });
+              return changed ? next : prev;
+            });
           }
 
           if (Array.isArray(bundle.couriers)) {
@@ -2573,6 +2679,17 @@
       // phone_number on every courier record, and bundle.couriers feeds both that tab and
       // knownCouriersMeta). No network, so the copy never has to wait for it. Empty string
       // when this row's rider is not in that list.
+      // v10.53 diagnostic: the rollup is one small node the relay leader publishes. Read on
+      // demand when the panel is opened, never polled, so the board's traffic is unchanged.
+      const loadZoneAuditRollup = useCallback(async () => {
+        try {
+          const res = await dbFetch("/config/zone_audit_rollup");
+          if (res.ok) {
+            const data = await res.json();
+            setZoneAuditRollup(data && typeof data === "object" ? data : null);
+          }
+        } catch {}
+      }, [dbFetch]);
       const phoneFromKnownCouriers = useCallback(
         (item) => {
           if (!item) return "";
@@ -2863,6 +2980,36 @@
         [matchesZoneFilter, zoneMatchedParentOrderKeys]
       );
 
+      // v10.52: one place for each filter test, so the number printed on a chip and the list
+      // you get by clicking that chip cannot drift apart. The predicates are exactly the ones
+      // the list already used; they have only been lifted out of it.
+      const matchesCategoryFilter = useCallback((d, categoryId) => {
+        if (categoryId === "Delayed") return d.deadline.includes("-") || d.deadline === "Late";
+        if (categoryId === "Cash") return d.instructions.includes("Cash");
+        if (categoryId === "Card") return d.instructions.includes("Card");
+        if (categoryId === "Darkstores")
+          return isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
+        if (categoryId === "Restaurants") {
+          const isDs = isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
+          return !isDs && (d.instructions.includes("Restaurants") || d.instructions.includes("Supermarket"));
+        }
+        if (categoryId === "Split") return Boolean(d.isSplit);
+        return true;
+      }, []);
+      const matchesStatusFilter = useCallback((d, statusLabel) => {
+        if (statusLabel === "All") return true;
+        return normalizeText(d.status).toLowerCase() === normalizeText(statusLabel).toLowerCase();
+      }, []);
+      const matchesMartBranchFilter = useCallback(
+        (d) => {
+          return (
+            !(activeQuickFilter === "Darkstores" && selectedMartBranch !== "ALL") ||
+            normalizeText(extractMartBranchLabel(d.vendor)) === normalizeText(selectedMartBranch)
+          );
+        },
+        [activeQuickFilter, selectedMartBranch]
+      );
+
       const baseTabDeliveries = useMemo(() => {
         return deliveries.filter((d) => {
           if (d.tabName !== activeTab) return false;
@@ -2871,9 +3018,14 @@
         });
       }, [deliveries, activeTab, selectedCity, matchesZoneFilterWithSiblings]);
 
+      // v10.52: the status chips count what clicking them would list, which is the active
+      // category (and mart branch) applied first. With no category selected this is the whole
+      // tab, exactly as before.
       const tabStatusSummary = useMemo(() => {
         const counts = {};
-        baseTabDeliveries.forEach((d) => {
+        baseTabDeliveries
+          .filter((d) => matchesCategoryFilter(d, activeQuickFilter) && matchesMartBranchFilter(d))
+          .forEach((d) => {
           const st = normalizeText(d.status || "Active");
           counts[st] = (counts[st] || 0) + 1;
         });
@@ -2884,7 +3036,7 @@
           (st) => (counts[st] || 0) > 0 || activeStatusFilter === st
         );
         return { counts, orderedStatuses };
-      }, [baseTabDeliveries, activeStatusFilter]);
+      }, [baseTabDeliveries, activeStatusFilter, activeQuickFilter, matchesCategoryFilter, matchesMartBranchFilter]);
 
       const martBranchesSummary = useMemo(() => {
         const martOrders = baseTabDeliveries.filter(
@@ -2907,37 +3059,9 @@
         const qPhone = normalizePhoneDigits(searchQuery);
 
         const list = baseTabDeliveries.filter((d) => {
-          if (activeQuickFilter === "Delayed" && !(d.deadline.includes("-") || d.deadline === "Late")) return false;
-          if (activeQuickFilter === "Cash" && !d.instructions.includes("Cash")) return false;
-          if (activeQuickFilter === "Card" && !d.instructions.includes("Card")) return false;
-          if (
-            activeQuickFilter === "Darkstores" &&
-            !(isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores"))
-          ) {
-            return false;
-          }
-          if (
-            activeQuickFilter === "Darkstores" &&
-            selectedMartBranch !== "ALL" &&
-            normalizeText(extractMartBranchLabel(d.vendor)) !== normalizeText(selectedMartBranch)
-          ) {
-            return false;
-          }
-          if (activeQuickFilter === "Restaurants") {
-            const isDs = isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
-            if (isDs || !(d.instructions.includes("Restaurants") || d.instructions.includes("Supermarket"))) {
-              return false;
-            }
-          }
-          if (activeQuickFilter === "Split" && !d.isSplit) return false;
-
-          if (
-            activeStatusFilter !== "All" &&
-            normalizeText(d.status).toLowerCase() !== normalizeText(activeStatusFilter).toLowerCase()
-          ) {
-            return false;
-          }
-
+          if (!matchesCategoryFilter(d, activeQuickFilter)) return false;
+          if (!matchesMartBranchFilter(d)) return false;
+          if (!matchesStatusFilter(d, activeStatusFilter)) return false;
           if (!q) return true;
 
           const cMeta = d.courierId ? knownCouriersMeta[d.courierId] : null;
@@ -2981,6 +3105,9 @@
         selectedMartBranch,
         searchQuery,
         knownCouriersMeta,
+        matchesCategoryFilter,
+        matchesStatusFilter,
+        matchesMartBranchFilter,
         orderSortMode
       ]);
 
@@ -4449,18 +4576,23 @@
       const activeHeaderCount = effectiveTabCounts[activeTab];
 
       const renderDeliveriesTable = () => {
-        const lateCount = baseTabDeliveries.filter((d) => d.deadline.includes("-") || d.deadline === "Late").length;
-        const cashCount = baseTabDeliveries.filter((d) => d.instructions.includes("Cash")).length;
-        const cardCount = baseTabDeliveries.filter((d) => d.instructions.includes("Card")).length;
-        const darkstoreCount = baseTabDeliveries.filter(
-          (d) => isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores")
-        ).length;
-        const restaurantCount = baseTabDeliveries.filter((d) => {
-          const isDs = isTalabatMartVendor(d.vendor) || d.instructions.includes("Darkstores");
-          return !isDs && (d.instructions.includes("Restaurants") || d.instructions.includes("Supermarket"));
-        }).length;
-        const splitCount = baseTabDeliveries.filter((d) => d.isSplit).length;
-        const tabExactTotal = effectiveTabCounts[activeTab] ?? baseTabDeliveries.length;
+        // v10.52: every chip counts what clicking it would list, given the other filters that
+        // are already on. A category chip is scoped by the active status; a status chip is
+        // scoped by the active category. With nothing selected both collapse to the whole tab,
+        // which is what they showed before.
+        const categoryFacetBase = baseTabDeliveries.filter((d) =>
+          matchesStatusFilter(d, activeStatusFilter)
+        );
+        const statusFacetBase = baseTabDeliveries.filter(
+          (d) => matchesCategoryFilter(d, activeQuickFilter) && matchesMartBranchFilter(d)
+        );
+        // The mart branch only narrows the Darkstores chip itself: clicking any other
+        // category chip clears the branch, so those counts must not be narrowed by it.
+        const categoryCount = (id) =>
+          categoryFacetBase.filter(
+            (d) => matchesCategoryFilter(d, id) && (id === "Darkstores" ? matchesMartBranchFilter(d) : true)
+          ).length;
+        const statusAllCount = statusFacetBase.length;
 
         const delayedWithRiderList = filteredDeliveries.filter(
           (d) => (d.deadline.includes("-") || d.deadline === "Late") && hasValidAssignedRider(d)
@@ -4473,13 +4605,13 @@
           pageSelectableItems.length > 0 && pageSelectableItems.every((d) => selectedOrderUids.has(d.uid));
 
         const quickFilters = [
-          { id: "All", label: `All (${tabExactTotal})` },
-          { id: "Delayed", label: `Delayed (${lateCount})` },
-          { id: "Cash", label: `Cash (${cashCount})` },
-          { id: "Card", label: `Card (${cardCount})` },
-          { id: "Restaurants", label: `Restaurants (${restaurantCount})` },
-          { id: "Darkstores", label: `Darkstores - Talabat Mart (${darkstoreCount})` },
-          { id: "Split", label: `Split Orders (${splitCount})` }
+          { id: "All", label: `All (${categoryFacetBase.length})` },
+          { id: "Delayed", label: `Delayed (${categoryCount("Delayed")})` },
+          { id: "Cash", label: `Cash (${categoryCount("Cash")})` },
+          { id: "Card", label: `Card (${categoryCount("Card")})` },
+          { id: "Restaurants", label: `Restaurants (${categoryCount("Restaurants")})` },
+          { id: "Darkstores", label: `Darkstores - Talabat Mart (${categoryCount("Darkstores")})` },
+          { id: "Split", label: `Split Orders (${categoryCount("Split")})` }
         ];
 
         // Any quick filter, status filter, mart-branch pick, or search query narrows the
@@ -4657,7 +4789,7 @@
                           : "bg-white text-gray-700 border-gray-300 hover:bg-gray-100"
                       }`}
                     >
-                      All Statuses ({baseTabDeliveries.length})
+                      All Statuses ({statusAllCount})
                     </button>
 
                     {tabStatusSummary.orderedStatuses.map((stLabel) => {
@@ -4876,7 +5008,7 @@
                               : "bg-white text-gray-700 border-gray-300"
                           }`}
                         >
-                          All Statuses ({baseTabDeliveries.length})
+                          All Statuses ({statusAllCount})
                         </button>
                         {tabStatusSummary.orderedStatuses.map((stLabel) => {
                           const stStyle = DELIVERY_STATUS_PILL_STYLES[stLabel] || {
@@ -6064,6 +6196,16 @@
               <div className="text-gray-700 font-semibold truncate" title={currentUser?.email}>
                 👤 {employeeName || currentUser?.email}
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsZoneAuditOpen(true);
+                  loadZoneAuditRollup();
+                }}
+                className="text-[10px] text-slate-500 hover:text-slate-800 underline font-semibold"
+              >
+                تدقيق الزونات (تشخيص)
+              </button>
             </div>
 
             <nav className="flex-1 overflow-y-auto py-3 flex flex-col">
@@ -7604,6 +7746,343 @@
               </div>
             </div>
           )}
+          {isZoneAuditOpen && (() => {
+            const statusOrder = ["Active", "Dispatched", "Queued"];
+            const zeroCounts = () => {
+              return {
+                arrived: 0,
+                mine: 0,
+                kept: 0,
+                noZone: 0,
+                nameOnlySp: 0,
+                idlessOnly: 0,
+                foreignOnly: 0,
+                strictWouldDrop: 0,
+                droppedLooksReal: 0,
+                droppedSplit: 0,
+                droppedToday: 0,
+                looksRealToday: 0,
+                noZoneToday: 0,
+                idlessToday: 0,
+                foreignToday: 0,
+                resolvesToMyZone: 0,
+                idMatchOnly: 0,
+                nameMatchOnly: 0,
+                nameNoMatch: 0,
+                nameNoMatchMyCourier: 0,
+                nameAmbiguousCity: 0,
+                projectedKept: 0,
+                projectedDropped: 0,
+                splitLegsPulledIn: 0
+              };
+            };
+            const totals = zeroCounts();
+            const rows = statusOrder.map((st) => {
+              const a = zoneAudit && zoneAudit[st] || null;
+              if (a) {
+                Object.keys(totals).forEach((k) => {
+                  totals[k] += Number(a[k] || 0);
+                });
+              }
+              return {
+                st: st,
+                a: a
+              };
+            });
+            const sampleAudit = statusOrder.map((st) => {
+              return zoneAudit ? zoneAudit[st] : null;
+            }).find(Boolean) || null;
+            const filterModeLabel = sampleAudit && sampleAudit.zoneFilterMode || "off";
+            const zoneNamesPublished = Boolean(sampleAudit && sampleAudit.zoneNamesPublished);
+            const zoneNameCount = Number(sampleAudit && sampleAudit.zoneNameCount || 0);
+            const zoneNameSource = sampleAudit && sampleAudit.zoneNameSource || "none";
+            const firstStamp = statusOrder.map((st) => {
+              return zoneAudit ? zoneAudit[st] : null;
+            }).filter(Boolean).map((a) => {
+              return Number(a.at || 0);
+            }).filter((n) => {
+              return n > 0;
+            })[0];
+            const asOf = firstStamp ? formatExactTimeSeconds(firstStamp) : "—";
+            const rollSessions = zoneAuditRollup && zoneAuditRollup.sessions ? Object.entries(zoneAuditRollup.sessions) : [];
+            const rollAt = Number(zoneAuditRollup && zoneAuditRollup.at) || 0;
+            const dayKey = zoneAuditRollup && zoneAuditRollup.dayKey || zoneAudit && zoneAudit.Active && zoneAudit.Active.dayKey || "—";
+            const cellR = {
+              padding: "5px 7px",
+              borderBottom: "1px solid #e5e7eb",
+              textAlign: "right",
+              fontVariantNumeric: "tabular-nums",
+              whiteSpace: "nowrap"
+            };
+            const cellL = Object.assign({}, cellR, {
+              textAlign: "left",
+              fontWeight: 700
+            });
+            const headR = {
+              padding: "5px 7px",
+              borderBottom: "2px solid #94a3b8",
+              textAlign: "right",
+              fontWeight: 700,
+              whiteSpace: "nowrap",
+              fontSize: 11,
+              color: "#334155"
+            };
+            const headL = Object.assign({}, headR, {
+              textAlign: "left"
+            });
+            const tableStyle = {
+              width: "100%",
+              borderCollapse: "collapse",
+              marginBottom: 4
+            };
+            const capStyle = {
+              fontSize: 12,
+              fontWeight: 800,
+              margin: "14px 0 4px"
+            };
+            const num = (v) => {
+              return v === null || v === undefined ? "—" : String(v);
+            };
+            return <div onClick={() => setIsZoneAuditOpen(false)} style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(15,23,42,0.55)",
+              zIndex: 60,
+              display: "flex",
+              alignItems: "flex-start",
+              justifyContent: "center",
+              padding: 16,
+              overflow: "auto"
+            }}><div onClick={(e) => e.stopPropagation()} style={{
+                background: "#ffffff",
+                borderRadius: 12,
+                boxShadow: "0 20px 50px rgba(0,0,0,0.35)",
+                width: "100%",
+                maxWidth: 980,
+                padding: 18,
+                marginTop: 16,
+                color: "#0f172a",
+                fontSize: 12,
+                direction: "ltr"
+              }}><div style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  justifyContent: "space-between",
+                  gap: 12
+                }}><div><div style={{
+                      fontSize: 17,
+                      fontWeight: 800
+                    }}>Zone audit — diagnostic only</div><div style={{
+                      fontSize: 11,
+                      color: "#475569",
+                      marginTop: 2
+                    }}>Counts what a strict zone filter would drop. Nothing on the board is filtered by this.</div></div><button type="button" onClick={() => setIsZoneAuditOpen(false)} style={{
+                    border: "1px solid #cbd5e1",
+                    background: "#f8fafc",
+                    borderRadius: 8,
+                    padding: "6px 12px",
+                    fontWeight: 700,
+                    fontSize: 12,
+                    cursor: "pointer",
+                    color: "#334155"
+                  }}>Close</button></div><div style={{
+                  fontSize: 11,
+                  color: "#334155",
+                  margin: "8px 0 4px",
+                  direction: "rtl",
+                  textAlign: "right"
+                }}>الأرقام دي تشخيص بس: بتحسب كام أوردر هيتشال لو فلتر الزون بقى صارم. مفيش حاجة على اللوحة اتغيرت.</div><div style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  color: "#0f172a",
+                  margin: "6px 0 2px"
+                }}>{bundleSize
+                      ? `Session bundle: ${(bundleSize.bytes / 1024).toFixed(1)} KB — ${formatExactTimeSeconds(
+                          bundleSize.at
+                        )}${
+                          bundleSize.prevBytes != null
+                            ? ` · previous ${(bundleSize.prevBytes / 1024).toFixed(1)} KB (${
+                                bundleSize.bytes >= bundleSize.prevBytes ? "+" : ""
+                              }${((bundleSize.bytes - bundleSize.prevBytes) / 1024).toFixed(1)} KB)`
+                            : ""
+                        }`
+                      : "Session bundle: waiting for the first bundle…"}</div><div style={{
+                  fontSize: 10,
+                  color: "#64748b",
+                  marginBottom: 4
+                }}>The size of the bundle object this tab just received, measured in this browser. The board's ongoing traffic is roughly this size times how often the feeder rewrites it.</div><div style={capStyle}>This tab — latest cycle</div><table style={tableStyle}><thead><tr><th style={headL}>Status</th><th style={headR}>Arrived</th><th style={headR}>Resolves to my zone</th><th style={headR}>Kept today</th><th style={headR}>No zone data</th><th style={headR}>Name only, no id</th><th style={headR}>Other zones only</th><th style={headR}>Strict would drop</th><th style={headR}>of those look real</th><th style={headR}>of those split</th></tr></thead><tbody>{rows.map(({ st, a }) => {
+                      return <tr key={st}><td style={cellL}>{st}</td><td style={cellR}>{num(a && a.arrived)}</td><td style={cellR}>{num(a && a.resolvesToMyZone)}</td><td style={cellR}>{num(a && a.kept)}</td><td style={cellR}>{num(a && a.noZone)}</td><td style={cellR}>{num(a && a.nameOnlySp)}</td><td style={cellR}>{num(a && a.foreignOnly)}</td><td style={cellR}>{num(a && a.strictWouldDrop)}</td><td style={cellR}>{num(a && a.droppedLooksReal)}</td><td style={cellR}>{num(a && a.droppedSplit)}</td></tr>;
+                    })}<tr><td style={Object.assign({}, cellL, {
+                        borderBottom: "none"
+                      })}>Total</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.arrived}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.resolvesToMyZone}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.kept}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.noZone}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.nameOnlySp}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.foreignOnly}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.strictWouldDrop}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.droppedLooksReal}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.droppedSplit}</td></tr></tbody></table><div style={{
+                  fontSize: 10,
+                  color: "#64748b"
+                }}>Arrived = orders the feeder fetched for that status in the last cycle. Kept today = what the current filter actually let through. Resolves to my zone = id match or name match under the new rule. Look real = has a courier and a deadline that already passed.</div><div style={capStyle}>{"Dry run \u2014 name resolution (filter mode: "}{filterModeLabel})</div><table style={tableStyle}><thead><tr><th style={headL}>Status</th><th style={headR}>Resolves</th><th style={headR}>by id</th><th style={headR}>by name</th><th style={headR}>Name no match</th><th style={headR}>No match, my courier</th><th style={headR}>Ambiguous city (kept)</th><th style={headR}>Projected kept</th><th style={headR}>Projected dropped</th><th style={headR}>Split legs pulled in</th></tr></thead><tbody>{rows.map(({ st, a }) => {
+                      return <tr key={st}><td style={cellL}>{st}</td><td style={cellR}>{num(a && a.resolvesToMyZone)}</td><td style={cellR}>{num(a && a.idMatchOnly)}</td><td style={cellR}>{num(a && a.nameMatchOnly)}</td><td style={cellR}>{num(a && a.nameNoMatch)}</td><td style={cellR}>{num(a && a.nameNoMatchMyCourier)}</td><td style={cellR}>{num(a && a.nameAmbiguousCity)}</td><td style={cellR}>{num(a && a.projectedKept)}</td><td style={cellR}>{num(a && a.projectedDropped)}</td><td style={cellR}>{num(a && a.splitLegsPulledIn)}</td></tr>;
+                    })}<tr><td style={Object.assign({}, cellL, {
+                        borderBottom: "none"
+                      })}>Total</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.resolvesToMyZone}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.idMatchOnly}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.nameMatchOnly}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.nameNoMatch}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.nameNoMatchMyCourier}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.nameAmbiguousCity}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.projectedKept}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.projectedDropped}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.splitLegsPulledIn}</td></tr></tbody></table><div style={{
+                  fontSize: 10,
+                  color: "#64748b"
+                }}>{"Zone names published by this tab: "}{zoneNamesPublished ? "yes" : "no"}{" ("}{zoneNameCount}{" names, from"}{" "}{zoneNameSource}). When it says no, the feeder keeps everything and never filters on names. From v10.56 the filter drops only an order that positively names a zone that is not yours: orders with no zone data are kept, and an order whose zone name exists in two cities is kept and counted under "Ambiguous city (kept)". "No match, my courier" counts the name-no-match orders whose rider is one of yours, so a zero there means those drops belong to other captains.</div><div style={capStyle}>Zone names actually on the board</div><table style={tableStyle}><thead><tr><th style={headL}>Name the order carries</th><th style={headR}>Active</th><th style={headR}>Dispatched</th><th style={headR}>Queued</th><th style={headR}>Total</th></tr></thead><tbody>{(() => {
+                      const names = new Set();
+                      statusOrder.forEach((st) => {
+                        const a = zoneAudit && zoneAudit[st] || null;
+                        const m = a && a.keptNameCounts || {};
+                        Object.keys(m).forEach((k) => {
+                          return names.add(k);
+                        });
+                      });
+                      const list = Array.from(names).sort();
+                      const get = (st, k) => {
+                        const a = zoneAudit && zoneAudit[st] || null;
+                        return Number((a && a.keptNameCounts || {})[k] || 0);
+                      };
+                      if (list.length === 0) {
+                        return <tr><td style={Object.assign({}, cellL, {
+                            borderBottom: "none"
+                          })} colSpan={5}>No zone names on the board yet.</td></tr>;
+                      }
+                      return list.map((k) => {
+                        return <tr key={k}><td style={cellL}>{k}</td><td style={cellR}>{num(get("Active", k))}</td><td style={cellR}>{num(get("Dispatched", k))}</td><td style={cellR}>{num(get("Queued", k))}</td><td style={cellR}>{num(get("Active", k) + get("Dispatched", k) + get("Queued", k))}</td></tr>;
+                      });
+                    })()}</tbody></table><div style={{
+                  fontSize: 11,
+                  color: "#334155",
+                  fontWeight: 700
+                }}>{"Kept outside your selected zones: "}{num(zoneAudit && zoneAudit.Active && zoneAudit.Active.keptOutsideSelection || 0)}{" Active,"}{" "}{num(zoneAudit && zoneAudit.Dispatched && zoneAudit.Dispatched.keptOutsideSelection || 0)}{" Dispatched,"}{" "}{num(zoneAudit && zoneAudit.Queued && zoneAudit.Queued.keptOutsideSelection || 0)}{" Queued"}</div><div style={{
+                  fontSize: 10,
+                  color: "#64748b"
+                }}>Compared against the zone names you selected:{" "}{(zoneAudit && zoneAudit.Active && zoneAudit.Active.selectedNames || []).join(", ") || "(none known)"}{" \u2014 read from "}{zoneAudit && zoneAudit.Active && zoneAudit.Active.selectedNamesSource || "nothing"}.</div><div style={capStyle}>Rider phones for orders on this board</div><div style={{
+                  fontSize: 11,
+                  color: "#334155",
+                  lineHeight: 1.7
+                }}>{"Riders holding one of this board's orders: "}{num(courierPhoneStats && courierPhoneStats.assigned || 0)}<br />{"Already in your zone courier list: "}{num(courierPhoneStats && courierPhoneStats.inSlice || 0)}<br />{"Phones published for the rest: "}{num(courierPhoneStats && courierPhoneStats.published || 0)}{" (added this cycle:"}{" "}{num(courierPhoneStats && courierPhoneStats.added || 0)})<br />{"Still to fetch: "}{num(courierPhoneStats && courierPhoneStats.pending || 0)}{" \xB7 waiting out a retry:"}{" "}{num(courierPhoneStats && courierPhoneStats.cooling || 0)}</div><div style={{
+                  fontSize: 10,
+                  color: "#64748b"
+                }}>A rider from another zone who is holding your order has no number on the board because the feeder only used to publish riders whose own zone is yours. From v10.59 their phone is published too — the number only, nothing else about them. "Waiting out a retry" are riders whose record came back without a number; they are asked again after ten minutes.</div><div style={capStyle}>Kept only by the family rule</div><table style={tableStyle}><thead><tr><th style={headL}>Zone name on the order</th><th style={headR}>Active</th><th style={headR}>Dispatched</th><th style={headR}>Queued</th><th style={headR}>Total</th></tr></thead><tbody>{(() => {
+                      const names = new Set();
+                      statusOrder.forEach((st) => {
+                        const a = zoneAudit && zoneAudit[st] || null;
+                        const m = a && a.familyOnlyNames || {};
+                        Object.keys(m).forEach((k) => {
+                          return names.add(k);
+                        });
+                      });
+                      const list = Array.from(names).sort();
+                      if (list.length === 0) {
+                        return <tr><td style={Object.assign({}, cellL, {
+                            borderBottom: "none"
+                          })} colSpan={5}>Nothing. No order on this board is here only because of the family rule.</td></tr>;
+                      }
+                      const get = (st, k) => {
+                        const a = zoneAudit && zoneAudit[st] || null;
+                        return Number((a && a.familyOnlyNames || {})[k] || 0);
+                      };
+                      return list.map((k) => {
+                        return <tr key={k}><td style={cellL}>{k}</td><td style={cellR}>{num(get("Active", k))}</td><td style={cellR}>{num(get("Dispatched", k))}</td><td style={cellR}>{num(get("Queued", k))}</td><td style={cellR}>{num(get("Active", k) + get("Dispatched", k) + get("Queued", k))}</td></tr>;
+                      });
+                    })()}</tbody></table><div style={{
+                  fontSize: 10,
+                  color: "#64748b"
+                }}>These orders are on the board only because their zone name contains "manial" or starts with "tahrir". Exact matching would drop every one of them. Nothing here is filtered by this table; it counts what the family rule is adding, by the exact name the order carries.</div><div style={capStyle}>Fetch integrity</div><table style={tableStyle}><thead><tr><th style={headL}>Status</th><th style={headR}>Hurrier declared</th><th style={headR}>Pages fetched</th><th style={headR}>Page cap hit</th><th style={headR}>Integrity</th></tr></thead><tbody>{rows.map(({ st, a }) => {
+                      return <tr key={st}><td style={cellL}>{st}</td><td style={cellR}>{num(a && a.declaredTotal)}</td><td style={cellR}>{num(a && a.pagesFetched)}</td><td style={cellR}>{a && a.hitPageCap ? "yes" : a ? "no" : "—"}</td><td style={cellR}>{num(a && a.dataIntegrity)}</td></tr>;
+                    })}</tbody></table><div style={capStyle}>This tab — today, distinct orders</div><table style={tableStyle}><thead><tr><th style={headL}>Status</th><th style={headR}>Would drop</th><th style={headR}>of those look real</th><th style={headR}>No zone data</th><th style={headR}>Name only, no id</th><th style={headR}>Other zones only</th></tr></thead><tbody>{rows.map(({ st, a }) => {
+                      return <tr key={st}><td style={cellL}>{st}</td><td style={cellR}>{num(a && a.droppedToday)}</td><td style={cellR}>{num(a && a.looksRealToday)}</td><td style={cellR}>{num(a && a.noZoneToday)}</td><td style={cellR}>{num(a && a.idlessToday)}</td><td style={cellR}>{num(a && a.foreignToday)}</td></tr>;
+                    })}<tr><td style={Object.assign({}, cellL, {
+                        borderBottom: "none"
+                      })}>Total</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.droppedToday}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.looksRealToday}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.noZoneToday}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.idlessToday}</td><td style={Object.assign({}, cellR, {
+                        fontWeight: 800,
+                        borderBottom: "none"
+                      })}>{totals.foreignToday}</td></tr></tbody></table><div style={{
+                  fontSize: 10,
+                  color: "#64748b"
+                }}>Distinct orders since local midnight, counted once each, so a 2-second cycle cannot inflate them.</div><div style={capStyle}>{"Every session this feeder serves "}{zoneAuditRollup ? "" : "(rollup not loaded)"}</div>{rollSessions.length === 0 ? <div style={{
+                  fontSize: 11,
+                  color: "#64748b"
+                }}>{zoneAuditRollup ? "The rollup is empty." : "No rollup read yet — close and reopen this panel to try again."}</div> : <table style={tableStyle}><thead><tr><th style={headL}>Session</th><th style={headR}>Zones</th><th style={headR}>Would drop today</th><th style={headR}>Look real today</th><th style={headR}>No zone today</th><th style={headR}>Name only today</th><th style={headR}>Other zones today</th></tr></thead><tbody>{rollSessions.map(([sid, sess]) => {
+                      const t = zeroCounts();
+                      Object.values(sess && sess.statuses || {}).forEach((st) => {
+                        Object.keys(t).forEach((k) => {
+                          t[k] += Number(st[k] || 0);
+                        });
+                      });
+                      return <tr key={sid}><td style={cellL}>{sess && (sess.employeeName || sess.email) || sid}<span style={{
+                            color: "#94a3b8",
+                            fontWeight: 400
+                          }}>{" \xB7 "}{sid}</span></td><td style={cellR}>{num(sess && sess.zoneCount)}</td><td style={cellR}>{t.droppedToday}</td><td style={cellR}>{t.looksRealToday}</td><td style={cellR}>{t.noZoneToday}</td><td style={cellR}>{t.idlessToday}</td><td style={cellR}>{t.foreignToday}</td></tr>;
+                    })}</tbody></table>}<div style={{
+                  fontSize: 10,
+                  color: "#64748b",
+                  marginTop: 10
+                }}>{"Day "}{dayKey}{" \xB7 this tab as of "}{asOf}{" \xB7 rollup as of"}{" "}{rollAt ? formatExactTimeSeconds(rollAt) : "—"}{" \xB7 feeder v"}{feederScriptVersion || APP_VERSION}</div></div></div>;
+          })()}
         </div>
       );
     }

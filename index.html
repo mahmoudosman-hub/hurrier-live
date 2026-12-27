@@ -3671,16 +3671,16 @@ function App() {
     return ltrLines(["\uD83D\uDCE6 ".concat(item.id), "\uD83C\uDFEA ".concat(item.vendor, " (VO #").concat(item.vo, ")"), "\uD83C\uDFCD\uFE0F ".concat(item.courier), "\uD83D\uDCF1 ".concat(phoneStr || "غير مسجل"), "\u23F0 Delay: ".concat(item.deadline), "\uD83D\uDCCD ".concat(item.status)]);
   }, []);
   var handleCopyBulkFollowup = useCallback(/*#__PURE__*/function () {
-    var _ref41 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee18(mode, itemsList) {
+    var _ref40 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17(mode, itemsList) {
       var phoneByUid, blocks, copied;
-      return _regenerator().w(function (_context20) {
-        while (1) switch (_context20.n) {
+      return _regenerator().w(function (_context19) {
+        while (1) switch (_context19.n) {
           case 0:
             if (!(!Array.isArray(itemsList) || itemsList.length === 0)) {
-              _context20.n = 1;
+              _context19.n = 1;
               break;
             }
-            return _context20.a(2);
+            return _context19.a(2);
           case 1:
             setCopyingFollowupState("loading:".concat(mode));
             // All the needed phone-number lookups are kicked off together instead of one
@@ -3692,54 +3692,54 @@ function App() {
             // that the tap's gesture is gone and the copy silently fails, so a phone that is
             // not back in time just prints as "غير مسجل", as it already does when unknown.
             phoneByUid = {};
-            _context20.n = 2;
+            _context19.n = 2;
             return withinLookupBudget(Promise.all(itemsList.map(/*#__PURE__*/function () {
-              var _ref42 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee17(item) {
-                var phone, _fetched$normalized2, fetched, cObj;
-                return _regenerator().w(function (_context19) {
-                  while (1) switch (_context19.n) {
+              var _ref41 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee16(item) {
+                var phone, _fetched$normalized, fetched, cObj;
+                return _regenerator().w(function (_context18) {
+                  while (1) switch (_context18.n) {
                     case 0:
                       phone = phoneFromKnownCouriers(item);
                       if (!(!phone && item.courierId)) {
-                        _context19.n = 2;
+                        _context18.n = 2;
                         break;
                       }
-                      _context19.n = 1;
+                      _context18.n = 1;
                       return fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
                     case 1:
-                      fetched = _context19.v;
+                      fetched = _context18.v;
                       cObj = unwrapCourierRecord(fetched);
-                      phone = normalizeText((fetched === null || fetched === void 0 || (_fetched$normalized2 = fetched.normalized) === null || _fetched$normalized2 === void 0 ? void 0 : _fetched$normalized2.phone) || cObj.phone_number || cObj.mobile || cObj.phone || "");
+                      phone = normalizeText((fetched === null || fetched === void 0 || (_fetched$normalized = fetched.normalized) === null || _fetched$normalized === void 0 ? void 0 : _fetched$normalized.phone) || cObj.phone_number || cObj.mobile || cObj.phone || "");
                     case 2:
                       if (phone) phoneByUid[item.uid] = phone;
                     case 3:
-                      return _context19.a(2);
+                      return _context18.a(2);
                   }
-                }, _callee17);
+                }, _callee16);
               }));
-              return function (_x14) {
-                return _ref42.apply(this, arguments);
+              return function (_x12) {
+                return _ref41.apply(this, arguments);
               };
             }())));
           case 2:
             blocks = itemsList.map(function (item) {
               return formatFollowupBlock(item, phoneByUid[item.uid] || phoneFromKnownCouriers(item));
             });
-            _context20.n = 3;
+            _context19.n = 3;
             return copyToClipboard("bulk:".concat(mode), blocks.join("\n\n--------------------\n\n"));
           case 3:
-            copied = _context20.v;
+            copied = _context19.v;
             setCopyingFollowupState(copied ? "done:".concat(mode, ":").concat(itemsList.length) : "");
             if (copied) setTimeout(function () {
               return setCopyingFollowupState("");
             }, 2500);
           case 4:
-            return _context20.a(2);
+            return _context19.a(2);
         }
-      }, _callee18);
+      }, _callee17);
     }));
-    return function (_x12, _x13) {
-      return _ref41.apply(this, arguments);
+    return function (_x10, _x11) {
+      return _ref40.apply(this, arguments);
     };
   }(), [knownCouriersMeta, phoneFromKnownCouriers, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]);
 
@@ -3748,14 +3748,14 @@ function App() {
   // to that tab would only show an empty screen stuck "loading" forever. Left as a no-op
   // (rather than deleting every button that calls it) to avoid touching unrelated JSX.
   var handleJumpToCompletedOrderSearch = useCallback(function () {}, []);
-  var handleForceRefreshCompletedArchive = useCallback(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19() {
+  var handleForceRefreshCompletedArchive = useCallback(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee18() {
     var _t12;
-    return _regenerator().w(function (_context21) {
-      while (1) switch (_context21.p = _context21.n) {
+    return _regenerator().w(function (_context20) {
+      while (1) switch (_context20.p = _context20.n) {
         case 0:
           setIsCompletedLoading(true);
-          _context21.p = 1;
-          _context21.n = 2;
+          _context20.p = 1;
+          _context20.n = 2;
           return dbFetch("/config/completed_force_sync_req", {
             method: "PUT",
             headers: {
@@ -3766,15 +3766,15 @@ function App() {
             })
           });
         case 2:
-          _context21.n = 4;
+          _context20.n = 4;
           break;
         case 3:
-          _context21.p = 3;
-          _t12 = _context21.v;
+          _context20.p = 3;
+          _t12 = _context20.v;
         case 4:
-          return _context21.a(2);
+          return _context20.a(2);
       }
-    }, _callee19, null, [[1, 3]]);
+    }, _callee18, null, [[1, 3]]);
   })), [dbFetch]);
   var handleResetCompletedFilter = useCallback(function () {
     setCompletedFilterMode("rolling");
@@ -3787,33 +3787,33 @@ function App() {
     setCompletedPage(1);
   }, []);
   var handleFetchCustomCompletedRange = useCallback(/*#__PURE__*/function () {
-    var _ref44 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee20(e) {
+    var _ref43 = _asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee19(e) {
       var fromMs, toMs, reqId, attempt, res, data, mapped, _t13;
-      return _regenerator().w(function (_context22) {
-        while (1) switch (_context22.p = _context22.n) {
+      return _regenerator().w(function (_context21) {
+        while (1) switch (_context21.p = _context21.n) {
           case 0:
             if (e) e.preventDefault();
             fromMs = parseCairoDateTimeToMs(customCompletedDate, customFromTime);
             toMs = parseCairoDateTimeToMs(customCompletedDate, customToTime) + 59999;
             if (!(!fromMs || !toMs || toMs < fromMs)) {
-              _context22.n = 1;
+              _context21.n = 1;
               break;
             }
             setCustomRangeMeta({
               label: "",
               error: "يرجى التأكد أن وقت (إلى) يأتي بعد وقت (من)."
             });
-            return _context22.a(2);
+            return _context21.a(2);
           case 1:
             if (!(toMs - fromMs > 2.5 * 3600 * 1000)) {
-              _context22.n = 2;
+              _context21.n = 2;
               break;
             }
             setCustomRangeMeta({
               label: "",
               error: "أقصى مدة للفترة المخصصة هي ساعتان ونصف لتخفيف الضغط على السيرفر."
             });
-            return _context22.a(2);
+            return _context21.a(2);
           case 2:
             reqId = "cr_".concat(Date.now());
             setIsCustomRangeLoading(true);
@@ -3822,8 +3822,8 @@ function App() {
               error: ""
             });
             setCompletedPage(1);
-            _context22.p = 3;
-            _context22.n = 4;
+            _context21.p = 3;
+            _context21.n = 4;
             return dbFetch("/config/completed_range_reqs/".concat(encodeURIComponent(sessionId)), {
               method: "PUT",
               headers: {
@@ -3843,56 +3843,56 @@ function App() {
             attempt = 0;
           case 5:
             if (!(attempt < 26)) {
-              _context22.n = 10;
+              _context21.n = 10;
               break;
             }
-            _context22.n = 6;
+            _context21.n = 6;
             return new Promise(function (r) {
               return setTimeout(r, 550);
             });
           case 6:
-            _context22.n = 7;
+            _context21.n = 7;
             return dbFetch("/session_bundles/comp_range_".concat(encodeURIComponent(sessionId)));
           case 7:
-            res = _context22.v;
+            res = _context21.v;
             if (!res.ok) {
-              _context22.n = 9;
+              _context21.n = 9;
               break;
             }
-            _context22.n = 8;
+            _context21.n = 8;
             return res.json();
           case 8:
-            data = _context22.v;
+            data = _context21.v;
             if (!(data && data.reqId === reqId)) {
-              _context22.n = 9;
+              _context21.n = 9;
               break;
             }
             mapped = (Array.isArray(data.records) ? data.records : []).map(mapHurrierCompletedRecord).filter(function (item) {
               return !item.orderStatus.includes("cancel");
             });
             setCustomRangeOrders(mapped);
-            return _context22.a(3, 10);
+            return _context21.a(3, 10);
           case 9:
             attempt++;
-            _context22.n = 5;
+            _context21.n = 5;
             break;
           case 10:
-            _context22.n = 12;
+            _context21.n = 12;
             break;
           case 11:
-            _context22.p = 11;
-            _t13 = _context22.v;
+            _context21.p = 11;
+            _t13 = _context21.v;
           case 12:
-            _context22.p = 12;
+            _context21.p = 12;
             setIsCustomRangeLoading(false);
-            return _context22.f(12);
+            return _context21.f(12);
           case 13:
-            return _context22.a(2);
+            return _context21.a(2);
         }
-      }, _callee20, null, [[3, 11, 12, 13]]);
+      }, _callee19, null, [[3, 11, 12, 13]]);
     }));
-    return function (_x15) {
-      return _ref44.apply(this, arguments);
+    return function (_x13) {
+      return _ref43.apply(this, arguments);
     };
   }(), [customCompletedDate, customFromTime, customToTime, sessionId, selectedZoneIds, dbFetch]);
   var matchesZoneFilter = useCallback(function (item) {
@@ -4158,10 +4158,10 @@ function App() {
       return;
     }
     var cancelled = false;
-    var timer = setTimeout(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee21() {
+    var timer = setTimeout(/*#__PURE__*/_asyncToGenerator(/*#__PURE__*/_regenerator().m(function _callee20() {
       var reqAt, attempt, res, data, mappedItem, _t14;
-      return _regenerator().w(function (_context23) {
-        while (1) switch (_context23.p = _context23.n) {
+      return _regenerator().w(function (_context22) {
+        while (1) switch (_context22.p = _context22.n) {
           case 0:
             setDirectCompletedLookup({
               query: cleanCode,
@@ -4169,9 +4169,9 @@ function App() {
               status: "",
               orderItem: null
             });
-            _context23.p = 1;
+            _context22.p = 1;
             reqAt = Date.now();
-            _context23.n = 2;
+            _context22.n = 2;
             return dbFetch("/config/completed_id_reqs/".concat(encodeURIComponent(safeLookupKey)), {
               method: "PUT",
               headers: {
@@ -4186,40 +4186,40 @@ function App() {
             attempt = 0;
           case 3:
             if (!(attempt < 15)) {
-              _context23.n = 10;
+              _context22.n = 10;
               break;
             }
             if (!cancelled) {
-              _context23.n = 4;
+              _context22.n = 4;
               break;
             }
-            return _context23.a(2);
+            return _context22.a(2);
           case 4:
-            _context23.n = 5;
+            _context22.n = 5;
             return new Promise(function (r) {
               return setTimeout(r, 500);
             });
           case 5:
             if (!cancelled) {
-              _context23.n = 6;
+              _context22.n = 6;
               break;
             }
-            return _context23.a(2);
+            return _context22.a(2);
           case 6:
-            _context23.n = 7;
+            _context22.n = 7;
             return dbFetch("/session_bundles/comp_id_".concat(encodeURIComponent(safeLookupKey)));
           case 7:
-            res = _context23.v;
+            res = _context22.v;
             if (!res.ok) {
-              _context23.n = 9;
+              _context22.n = 9;
               break;
             }
-            _context23.n = 8;
+            _context22.n = 8;
             return res.json();
           case 8:
-            data = _context23.v;
+            data = _context22.v;
             if (!(data && data.code === cleanCode && Number(data.updatedAt || 0) >= reqAt - 3000)) {
-              _context23.n = 9;
+              _context22.n = 9;
               break;
             }
             if (!data.found) {
@@ -4238,10 +4238,10 @@ function App() {
                 orderItem: mappedItem
               });
             }
-            return _context23.a(2);
+            return _context22.a(2);
           case 9:
             attempt++;
-            _context23.n = 3;
+            _context22.n = 3;
             break;
           case 10:
             if (!cancelled) {
@@ -4251,11 +4251,11 @@ function App() {
                 });
               });
             }
-            _context23.n = 12;
+            _context22.n = 12;
             break;
           case 11:
-            _context23.p = 11;
-            _t14 = _context23.v;
+            _context22.p = 11;
+            _t14 = _context22.v;
             if (!cancelled) {
               setDirectCompletedLookup(function (prev) {
                 return _objectSpread(_objectSpread({}, prev), {}, {
@@ -4264,9 +4264,9 @@ function App() {
               });
             }
           case 12:
-            return _context23.a(2);
+            return _context22.a(2);
         }
-      }, _callee21, null, [[1, 11]]);
+      }, _callee20, null, [[1, 11]]);
     })), 350);
     return function () {
       cancelled = true;
@@ -4346,9 +4346,9 @@ function App() {
     });
   }, [searchQuery, activeCouriersList]);
   var getZoneDelayInfo = useCallback(function (zoneId, zsObj) {
-    var _ref46, _zsObj$delay, _zsObj$zone_delay;
+    var _ref45, _zsObj$delay, _zsObj$zone_delay;
     var st = (zsObj === null || zsObj === void 0 ? void 0 : zsObj.stat) || {};
-    var spStatDelay = Math.round(Number((_ref46 = (_zsObj$delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.delay) !== null && _zsObj$delay !== void 0 ? _zsObj$delay : st.delay) !== null && _ref46 !== void 0 ? _ref46 : 0) * 10) / 10;
+    var spStatDelay = Math.round(Number((_ref45 = (_zsObj$delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.delay) !== null && _zsObj$delay !== void 0 ? _zsObj$delay : st.delay) !== null && _ref45 !== void 0 ? _ref45 : 0) * 10) / 10;
     var parentZoneDelay = Math.round(Number((_zsObj$zone_delay = zsObj === null || zsObj === void 0 ? void 0 : zsObj.zone_delay) !== null && _zsObj$zone_delay !== void 0 ? _zsObj$zone_delay : 0) * 10) / 10;
     var effectiveDelay = spStatDelay > 0 ? spStatDelay : parentZoneDelay;
     return {
@@ -6081,10 +6081,10 @@ function App() {
         });
       }
     });
-    Object.entries(knownCouriersMeta || {}).forEach(function (_ref47) {
-      var _ref48 = _slicedToArray(_ref47, 2),
-        cid = _ref48[0],
-        meta = _ref48[1];
+    Object.entries(knownCouriersMeta || {}).forEach(function (_ref46) {
+      var _ref47 = _slicedToArray(_ref46, 2),
+        cid = _ref47[0],
+        meta = _ref47[1];
       if (!meta) return;
       var mPhone = normalizePhoneDigits(meta.phone || "");
       var phoneMatch = qPhone.core10 && mPhone.core10 === qPhone.core10 || qPhone.rawDigits.length >= 7 && mPhone.rawDigits.includes(qPhone.rawDigits);
@@ -7869,9 +7869,9 @@ function App() {
       style: headR
     }, "of those look real"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "of those split"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref49) {
-      var st = _ref49.st,
-        a = _ref49.a;
+    }, "of those split"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref48) {
+      var st = _ref48.st,
+        a = _ref48.a;
       return /*#__PURE__*/React.createElement("tr", {
         key: st
       }, /*#__PURE__*/React.createElement("td", {
@@ -7973,9 +7973,9 @@ function App() {
       style: headR
     }, "Projected dropped"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "Split legs pulled in"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref50) {
-      var st = _ref50.st,
-        a = _ref50.a;
+    }, "Split legs pulled in"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref49) {
+      var st = _ref49.st,
+        a = _ref49.a;
       return /*#__PURE__*/React.createElement("tr", {
         key: st
       }, /*#__PURE__*/React.createElement("td", {
@@ -8198,9 +8198,9 @@ function App() {
       style: headR
     }, "Page cap hit"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "Integrity"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref51) {
-      var st = _ref51.st,
-        a = _ref51.a;
+    }, "Integrity"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref50) {
+      var st = _ref50.st,
+        a = _ref50.a;
       return /*#__PURE__*/React.createElement("tr", {
         key: st
       }, /*#__PURE__*/React.createElement("td", {
@@ -8230,9 +8230,9 @@ function App() {
       style: headR
     }, "Name only, no id"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "Other zones only"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref52) {
-      var st = _ref52.st,
-        a = _ref52.a;
+    }, "Other zones only"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(function (_ref51) {
+      var st = _ref51.st,
+        a = _ref51.a;
       return /*#__PURE__*/React.createElement("tr", {
         key: st
       }, /*#__PURE__*/React.createElement("td", {
@@ -8305,10 +8305,10 @@ function App() {
       style: headR
     }, "Name only today"), /*#__PURE__*/React.createElement("th", {
       style: headR
-    }, "Other zones today"))), /*#__PURE__*/React.createElement("tbody", null, rollSessions.map(function (_ref53) {
-      var _ref54 = _slicedToArray(_ref53, 2),
-        sid = _ref54[0],
-        sess = _ref54[1];
+    }, "Other zones today"))), /*#__PURE__*/React.createElement("tbody", null, rollSessions.map(function (_ref52) {
+      var _ref53 = _slicedToArray(_ref52, 2),
+        sid = _ref53[0],
+        sess = _ref53[1];
       var t = zeroCounts();
       Object.values(sess && sess.statuses || {}).forEach(function (st) {
         Object.keys(t).forEach(function (k) {
