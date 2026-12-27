@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      11.6
-// @description  [v11.0-test] Parts shape: an opt-in session gets the board split into per-order core/live parts with a version on each and one digest per write, so a status change costs about 250 bytes instead of a whole record. Nothing changes for a session that does not ask for it. [v10.57] Zone name resolution ON: an order that does not resolve to one of a session's own zones is not published to that session. The filter drops only an order that positively names a zone that is not the session's: orders with no zone data, and orders whose zone name exists in two cities, are kept and counted. Both legs of a split order stay together, and a session whose zone names cannot all be resolved is left untouched. config/zoneFilterMode "off" restores v10.53 behaviour, "resolve" drops the cross-status leg pairing.
+// @version      10.59
+// @description  [v10.57] Zone name resolution ON: an order that does not resolve to one of a session's own zones is not published to that session. The filter drops only an order that positively names a zone that is not the session's: orders with no zone data, and orders whose zone name exists in two cities, are kept and counted. Both legs of a split order stay together, and a session whose zone names cannot all be resolved is left untouched. config/zoneFilterMode "off" restores v10.53 behaviour, "resolve" drops the cross-status leg pairing.
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
 // @match        https://*.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "11.6";
+  const SCRIPT_VERSION = "10.59";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -136,579 +136,6 @@
     }
     return true;
   }
-
-  // ============================================================================
-  // v11.0-test — PARTS SHAPE (opt-in per session; nothing below runs for a
-  // session that has not asked for it, so the array and keyed shapes are
-  // untouched). The canonical copy of the hashing and splitting rules lives in
-  // test/v11/parts-protocol.js; the block between the markers is that file's
-  // body inlined, and test/v11/parts.test.mjs fails if the two drift apart.
-  // ---- BEGIN parts-protocol ----
-  const PARTS_SHAPE = "parts-v1";
-  const PARTS_SCHEMA = 1;
-  const PARTS_LIVE_FIELDS = [
-    "status",
-    "courier_id",
-    "courier_name",
-    "distance",
-    "capacity",
-    "starting_points"
-  ];
-
-  function partsSafeKey(value) {
-    return String(value == null ? "" : value)
-      .trim()
-      .replace(/[.#$/[\]]/g, "_");
-  }
-
-  function partsHash32(input) {
-    const s = String(input);
-    let h = 0x811c9dc5;
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
-    }
-    return ("0000000" + h.toString(16)).slice(-8);
-  }
-
-  function partsRecordId(rec) {
-    return String(rec && rec.id != null ? rec.id : "").trim();
-  }
-
-  function partsSplitRecord(rec, orderSeq) {
-    const core = {};
-    const live = {};
-    const keys = Object.keys(rec || {});
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      if (PARTS_LIVE_FIELDS.indexOf(k) === -1) core[k] = rec[k];
-      else live[k] = rec[k];
-    }
-    live.o = orderSeq;
-    return { core: core, live: live };
-  }
-
-  function partsVersion(part) {
-    const copy = {};
-    const keys = Object.keys(part || {});
-    for (let i = 0; i < keys.length; i++) {
-      if (keys[i] !== "_v") copy[keys[i]] = part[keys[i]];
-    }
-    return partsHash32(JSON.stringify(copy));
-  }
-
-  function partsDigestOfEntries(entries) {
-    const lines = [];
-    for (let i = 0; i < entries.length; i++) {
-      lines.push(entries[i][0] + ":" + entries[i][1] + ":" + entries[i][2]);
-    }
-    lines.sort();
-    return partsHash32(lines.join("|"));
-  }
-
-  function partsDigestOfParts(parts) {
-    const ids = Array.from(parts.keys());
-    const entries = [];
-    for (let i = 0; i < ids.length; i++) {
-      const p = parts.get(ids[i]);
-      entries.push([ids[i], p.cV, p.lV]);
-    }
-    return partsDigestOfEntries(entries);
-  }
-  // ---- END parts-protocol ----
-
-  // ---- BEGIN parts-writer ----
-  // Diagnostic: which fields actually changed since the last cycle, counted per
-  // field. It answers "where do the bytes go" on a real board before anyone
-  // commits to the split. Off unless /config/parts_test.diagFields is true.
-  function flattenPart(value, prefix, out) {
-    const keys = Object.keys(value || {});
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      if (k === "_v") continue;
-      const v = value[k];
-      if (v && typeof v === "object" && !Array.isArray(v)) {
-        flattenPart(v, prefix + k + ".", out);
-      } else {
-        out[prefix + k] = JSON.stringify(v);
-      }
-    }
-    return out;
-  }
-
-  function noteFieldChanges(state, kind, prevPart, nextPart) {
-    if (!state.fieldChanges) return;
-    const before = flattenPart(prevPart, "", {});
-    const after = flattenPart(nextPart, "", {});
-    const keys = new Set(Object.keys(before).concat(Object.keys(after)));
-    keys.forEach((k) => {
-      if (before[k] === after[k]) return;
-      const mapKey = kind + "." + k;
-      state.fieldChanges.set(mapKey, (state.fieldChanges.get(mapKey) || 0) + 1);
-    });
-  }
-
-  // A dashboard build that reports bundleShape "parts-v1" and at least this
-  // version in its session heartbeat gets the parts shape. Anything else keeps
-  // exactly the shape it has today.
-  const PARTS_MIN_DASH_VERSION = "11.0";
-  // The parts live INSIDE the session node the feeder already writes, under one
-  // child, not in a new top-level node. Firebase rules are written per node, and
-  // a brand new top-level path is refused with a permission error; a child of a
-  // node that already accepts nested writes is not.
-  const PARTS_SUBTREE = "v11";
-
-  function partsSessionPath(sessionId) {
-    return `/session_bundles/${encodeURIComponent(sessionId)}`;
-  }
-  // A full rewrite of every part, as a belt-and-braces resync. 180 cycles is
-  // about half an hour at a 10 s cycle; the digest check is what actually
-  // catches drift, this only covers a bug in the digest itself.
-  const PARTS_SNAPSHOT_EVERY_N_CYCLES = 180;
-  // How many of this status's own cycles an order can be missing from the
-  // fetch before its parts are deleted. Dispatched/Queued are only fetched
-  // every third cycle, so this has to be comfortably more than 3.
-  const PARTS_UNSEEN_DELETE_CYCLES = 6;
-  // Every status this feeder publishes for a session. A parts tree is only
-  // "complete" once each of these has been written at least once since the
-  // feeder started. Until then the dashboard keeps showing the old bundle: a
-  // half-built tree must never be rendered as a whole board.
-  const PARTS_STATUS_KEYS = ["Active", "Dispatched", "Queued"];
-
-  // sessionId -> { parts: Map(id -> {cV,lV,key,status,missed}), orderSeq: Map(id -> n),
-  //                nextOrderSeq, cycle, digest, activeViewersJson, sideJson: Map,
-  //                forceFullNext, lastResyncAt, wroteFlags }
-  const partsStateBySession = new Map();
-  // Latest /config/resync_reqs snapshot, read once per cycle for every session.
-  let latestResyncReqs = {};
-
-  function supportsPartsShape(sess) {
-    if (!sess) return false;
-    if (String(sess.bundleShape || "").trim() !== PARTS_SHAPE) return false;
-    return compareVersions(String(sess.dashVersion || "0"), PARTS_MIN_DASH_VERSION) >= 0;
-  }
-
-  function getPartsState(sessionId) {
-    let st = partsStateBySession.get(sessionId);
-    if (!st) {
-      st = {
-        parts: new Map(),
-        orderSeq: new Map(),
-        nextOrderSeq: 1,
-        cycle: 0,
-        digest: "",
-        activeViewersJson: "",
-        sideJson: new Map(),
-        forceFullNext: true,
-        lastResyncAt: 0,
-        wroteFlags: false,
-        seeded: false,
-        seededOk: false,
-        statusesWritten: new Set(),
-        complete: false,
-        everSucceeded: false,
-        cleanupPending: false,
-        fallbackLegacy: false
-      };
-      partsStateBySession.set(sessionId, st);
-    }
-    return st;
-  }
-
-  function isPartsResyncRequested(sessionId) {
-    const req = latestResyncReqs && latestResyncReqs[sessionId];
-    if (!req) return false;
-    const at = Number(req.at || 0);
-    const st = getPartsState(sessionId);
-    if (at > Number(st.lastResyncAt || 0)) {
-      st.lastResyncAt = at;
-      return true;
-    }
-    return false;
-  }
-
-  // Builds the PATCH for one status round under the parts shape.
-  //
-  // The parts, the versions inside them, the digest of every part this feeder
-  // holds, the per-status count and the per-status timestamp all go out in ONE
-  // multi-path PATCH. Firebase applies a multi-path update atomically and the
-  // dashboard receives it as one batch, so it can never observe a new status
-  // next to an old digest — which is what makes the digest safe to check.
-  //
-  // Returns { patch, stats }. Mutates `state` (that is the point: it is the
-  // feeder's memory of what Firebase now holds for this session).
-  function buildPartsPatch(opts) {
-    const statusKey = opts.statusKey;
-    const records = opts.records || [];
-    const cycleStamp = opts.cycleStamp;
-    const forceFull = Boolean(opts.forceFull);
-    const state = opts.state;
-    const patch = {};
-    const stats = { written: 0, unchanged: 0, deleted: 0, parts: 0 };
-    const seen = new Set();
-
-    for (let i = 0; i < records.length; i++) {
-      const rec = records[i];
-      const id = partsRecordId(rec);
-      if (!id) continue;
-      const key = partsSafeKey(id);
-      let seqNo = state.orderSeq.get(id);
-      if (!seqNo) {
-        seqNo = state.nextOrderSeq++;
-        state.orderSeq.set(id, seqNo);
-      }
-      const split = partsSplitRecord(rec, seqNo);
-      // The tab an order belongs to is the feeder's status key (Active,
-      // Dispatched, Queued), NOT the order's own status field: that one carries
-      // the raw Hurrier status (accepted, left_pickup, ...) and grouping a board
-      // by it puts every row on a tab the dashboard does not have.
-      split.live._tab = statusKey;
-      const cV = partsVersion(split.core);
-      const lV = partsVersion(split.live);
-      const prev = state.parts.get(id);
-      seen.add(id);
-      if (state.fieldChanges && prev && prev.coreJson && prev.liveJson) {
-        let prevCore = null;
-        let prevLive = null;
-        try {
-          prevCore = JSON.parse(prev.coreJson);
-          prevLive = JSON.parse(prev.liveJson);
-        } catch {}
-        if (prevCore) noteFieldChanges(state, "core", prevCore, split.core);
-        if (prevLive) noteFieldChanges(state, "live", prevLive, split.live);
-      }
-      if (forceFull || !prev || prev.cV !== cV) {
-        patch[`parts/${key}/c`] = Object.assign({}, split.core, { _v: cV });
-        stats.written += 1;
-      } else {
-        stats.unchanged += 1;
-      }
-      if (forceFull || !prev || prev.lV !== lV || prev.status !== statusKey) {
-        patch[`parts/${key}/l`] = Object.assign({}, split.live, { _v: lV });
-        stats.written += 1;
-      } else {
-        stats.unchanged += 1;
-      }
-      state.parts.set(id, {
-        cV: cV,
-        lV: lV,
-        key: key,
-        status: statusKey,
-        missed: 0,
-        coreJson: state.fieldChanges ? JSON.stringify(split.core) : "",
-        liveJson: state.fieldChanges ? JSON.stringify(split.live) : ""
-      });
-    }
-
-    // An order that was in this status and is not any more. It has either moved
-    // to another status (whose own round will claim it) or left the board. It
-    // is left visible in its old tab until one of those happens; only after
-    // PARTS_UNSEEN_DELETE_CYCLES rounds of not being seen anywhere are both its
-    // parts deleted, and always together, so a row can never point at a missing
-    // core.
-    const toDelete = [];
-    // No part is deleted while the tree is still being built. Deletion is the
-    // only irreversible step here, and a half-built tree that also drops rows
-    // is the one state a board cannot recover from on its own.
-    if (state.complete) state.parts.forEach((entry, id) => {
-      if (seen.has(id)) return;
-      // A part whose stored status is not one of the round keys was seeded by a
-      // build that stored the raw Hurrier status. It can never match its own
-      // round, so it is aged on the Active round - the one that runs every
-      // cycle - instead of sitting in the tree forever.
-      const knownStatus = PARTS_STATUS_KEYS.indexOf(entry.status) !== -1;
-      if (entry.status !== statusKey && !(statusKey === "Active" && !knownStatus)) return;
-      entry.missed = Number(entry.missed || 0) + 1;
-      if (entry.missed >= PARTS_UNSEEN_DELETE_CYCLES) toDelete.push(id);
-    });
-    for (let i = 0; i < toDelete.length; i++) {
-      const id = toDelete[i];
-      const entry = state.parts.get(id);
-      patch[`parts/${entry.key}`] = null;
-      state.parts.delete(id);
-      state.orderSeq.delete(id);
-      stats.deleted += 1;
-    }
-
-    stats.parts = state.parts.size;
-
-    patch["meta/seq"] = state.cycle;
-    patch["meta/updatedAt"] = cycleStamp;
-    patch["meta/cycleDurationMs"] = lastCompletedCycleDurationMs;
-    patch["meta/scriptVersion"] = SCRIPT_VERSION;
-    patch[`meta/at/${statusKey}`] = cycleStamp;
-    patch[`meta/counts/${statusKey}`] = records.length;
-    patch["meta/parts"] = stats.parts;
-    // Only publish a digest when this feeder knows every part of the session.
-    // Half a map would describe a board the dashboard is not looking at, and
-    // the dashboard would read that as drift and ask for a resync it does not
-    // need.
-    if (state.seededOk) {
-      const digest = partsDigestOfParts(state.parts);
-      state.digest = digest;
-      patch["meta/digest"] = digest;
-      patch["meta/digestAt"] = cycleStamp;
-    }
-    if (!state.wroteFlags) {
-      patch["meta/schema"] = PARTS_SCHEMA;
-      patch["meta/shape"] = PARTS_SHAPE;
-      state.wroteFlags = true;
-    }
-    // Once per cycle (the Active round), the field histogram of what moved.
-    if (state.fieldChanges && statusKey === "Active") {
-      const fields = {};
-      state.fieldChanges.forEach((count, fieldKey) => {
-        fields[fieldKey] = count;
-      });
-      patch["diag/fields"] = fields;
-      patch["diag/at"] = cycleStamp;
-      patch["diag/parts"] = state.parts.size;
-      state.fieldChanges.clear();
-    }
-    return { patch: partsUnderSubtree(patch), stats: stats };
-  }
-
-  // Every key the parts writer builds is relative to the parts subtree.
-  function partsUnderSubtree(patch) {
-    const out = {};
-    Object.keys(patch).forEach((key) => {
-      out[`${PARTS_SUBTREE}/${key}`] = patch[key];
-    });
-    return out;
-  }
-
-  // The audit rollup is diagnostic and the board never renders it on the hot
-  // path, so it gets its own node and is only written when its content changes.
-  function buildPartsSidePatch(state, statusKey, audit) {
-    const patch = {};
-    const json = JSON.stringify(audit);
-    const prev = state.sideJson.get(statusKey);
-    if (prev !== json) {
-      patch[`${PARTS_SUBTREE}/side/${statusKey}`] = { audit: audit, _v: partsHash32(json) };
-      state.sideJson.set(statusKey, json);
-    }
-    return patch;
-  }
-  // ---- END parts-writer ----
-
-  // Test switch: keep the old /session_bundles write alive beside the parts
-  // write, so an old dashboard and a new one can watch the same board at the
-  // same time. Off means a parts session is written to the parts node only.
-  let partsDualWrite = false;
-  // The parts block keeps its own last-write error. It cannot use the one inside
-  // mainSyncLoop: that variable is scoped to the loop, and assigning to it from
-  // here is a ReferenceError under "use strict" that would mask the very failure
-  // it was meant to report.
-  let partsWriteError = "";
-  // Diagnostic switch: count which fields changed, once per cycle. Off by default.
-  let partsDiagFields = false;
-
-  // A feeder tab that has just started does not know what the parts node already
-  // holds. One read seeds its map, so the first digest it publishes describes
-  // the whole board rather than only the parts it happened to rewrite. A failed
-  // seed is retried next cycle and no digest is published until it succeeds.
-  async function seedPartsState(sess, partsState) {
-    if (partsState.seededOk) return;
-    if (partsState.seeded) return;
-    partsState.seeded = true;
-    try {
-      const existing = await firebaseReq(
-        "GET",
-        `${partsSessionPath(sess.sessionId)}/${PARTS_SUBTREE}/parts`
-      );
-      if (existing && typeof existing === "object") {
-        for (const [key, entry] of Object.entries(existing)) {
-          if (!entry || typeof entry !== "object") continue;
-          const id = partsRecordId(entry.c) || key;
-          partsState.parts.set(id, {
-            cV: (entry.c && entry.c._v) || "",
-            lV: (entry.l && entry.l._v) || "",
-            key: key,
-            // The round key, not the raw Hurrier status: the aging loop compares
-            // this against "Active"/"Dispatched"/"Queued", and a raw status like
-            // "near_pickup" never matches, which left every part that was on the
-            // board at feeder start frozen in the tree for good.
-            status: (entry.l && entry.l._tab) || "",
-            missed: 0
-          });
-        }
-      }
-      partsState.seededOk = true;
-    } catch (err) {
-      partsState.seeded = false;
-      partsState.forceFullNext = true;
-    }
-  }
-
-  // One status round's parts write. Returns Promise<boolean>, and never throws:
-  // a rejected write marks the session for a full rewrite next cycle, so a
-  // payload that Firebase refused is never treated as published.
-  async function writePartsForSession(
-    sess,
-    statusKey,
-    sessRecords,
-    audit,
-    sessTotal,
-    res,
-    cycleStamp,
-    activeViewersSummary
-  ) {
-    const partsState = getPartsState(sess.sessionId);
-    await seedPartsState(sess, partsState);
-    if (partsDiagFields && !partsState.fieldChanges) partsState.fieldChanges = new Map();
-    if (!partsDiagFields && partsState.fieldChanges) partsState.fieldChanges = null;
-    partsState.cycle = completedCycleCount;
-    const forced =
-      partsState.forceFullNext ||
-      isPartsResyncRequested(sess.sessionId) ||
-      (completedCycleCount > 0 && completedCycleCount % PARTS_SNAPSHOT_EVERY_N_CYCLES === 0);
-    const built = buildPartsPatch({
-      statusKey: statusKey,
-      records: sessRecords,
-      cycleStamp: cycleStamp,
-      state: partsState,
-      forceFull: forced
-    });
-    const patch = Object.assign({}, built.patch);
-    Object.assign(patch, buildPartsSidePatch(partsState, statusKey, audit));
-    // Completeness: every status this feeder publishes has landed at least
-    // once, and this feeder knows what the node already held. Only then is the
-    // tree a whole board. The marker is written in the same atomic PATCH as the
-    // data it describes, so the dashboard can never see a complete tree that
-    // is not complete.
-    const written = new Set(partsState.statusesWritten || []);
-    written.add(statusKey);
-    const missingStatuses = PARTS_STATUS_KEYS.filter((k) => !written.has(k));
-    const willBeComplete = missingStatuses.length === 0 && partsState.seededOk;
-    // Everything added here belongs to the parts tree, and buildPartsPatch has
-    // already prefixed its own keys. These have to be prefixed the same way or
-    // they land at the session root: the feeder would believe it had written a
-    // whole tree while the dashboard saw one that was missing its totals, its
-    // viewer list and its completeness marker.
-    patch[`${PARTS_SUBTREE}/meta/serverTotals/${statusKey}`] = sessTotal;
-    patch[`${PARTS_SUBTREE}/meta/fetchedTotals/${statusKey}`] = sessRecords.length;
-    patch[`${PARTS_SUBTREE}/meta/dataIntegrity/${statusKey}`] = (res && res.dataIntegrity) || "complete";
-    const viewersJson = JSON.stringify(activeViewersSummary);
-    if (partsState.activeViewersJson !== viewersJson) {
-      patch[`${PARTS_SUBTREE}/meta/activeViewers`] = activeViewersSummary;
-      partsState.activeViewersJson = viewersJson;
-    }
-    if (willBeComplete) patch[`${PARTS_SUBTREE}/meta/complete`] = true;
-    partsState.lastStats = built.stats;
-    return firebaseReq("PATCH", partsSessionPath(sess.sessionId), patch)
-      .then(() => {
-        partsState.forceFullNext = false;
-        partsWriteError = "";
-        partsState.statusesWritten = written;
-        partsState.everSucceeded = true;
-        if (willBeComplete) partsState.complete = true;
-        // The old bundle is only removed once the parts tree is complete, not
-        // as soon as one status round has landed. A complete copy stays on the
-        // node until there is a complete replacement for it.
-        if (partsState.complete) partsState.cleanupPending = true;
-        partsState.fallbackLegacy = false;
-        return true;
-      })
-      .catch((err) => {
-        partsWriteError = err && err.message ? err.message : "ERR";
-        partsState.forceFullNext = true;
-        // A refused or broken parts write must never leave the board empty: go
-        // back to writing the old bundle for this session until parts work.
-        partsState.fallbackLegacy = true;
-        return false;
-      });
-  }
-
-  // Once a session's parts are being written successfully, the old bundle fields
-  // it used to carry are removed in one small PATCH, so the dashboard is not
-  // paying for two copies of the same board.
-  const PARTS_LEGACY_KEYS = [
-    "tabRecords",
-    "tabOrder",
-    "counts",
-    "serverTotals",
-    "fetchedTotals",
-    "dataIntegrity",
-    "zoneAudit",
-    "activeViewers",
-    "couriers",
-    "zoneStats",
-    "courierPhones",
-    "courierPhoneStats",
-    "scriptVersion",
-    "updatedAt",
-    "cycleDurationMs"
-  ];
-
-  function cleanupLegacyAfterParts(sess, partsState) {
-    if (!partsState.cleanupPending) return;
-    if (!partsState.complete) return;
-    if (partsState.fallbackLegacy) return;
-    partsState.cleanupPending = false;
-    const patch = {};
-    PARTS_LEGACY_KEYS.forEach((key) => {
-      patch[key] = null;
-    });
-    firebaseReq("PATCH", partsSessionPath(sess.sessionId), patch).catch(() => {
-      // If the cleanup is refused, the leftover fields are only wasted bytes,
-      // never wrong data. Try again on a later cycle.
-      partsState.cleanupPending = true;
-    });
-  }
-
-  // The courier round for a parts session. Couriers, zone stats, phones and the
-  // viewer list change far less often than the board does, so each one is
-  // written only when its JSON actually differs from what this feeder last sent.
-  function writePartsCouriers(
-    sess,
-    sessCouriers,
-    sessZoneStats,
-    courierPhones,
-    phoneStats,
-    activeViewersSummary,
-    cycleStamp
-  ) {
-    const partsState = getPartsState(sess.sessionId);
-    const patch = {
-      "meta/updatedAt": cycleStamp,
-      "meta/cycleDurationMs": lastCompletedCycleDurationMs
-    };
-    const couriersJson = JSON.stringify(sessCouriers);
-    if (partsState.couriersJson !== couriersJson) {
-      patch["couriers/list"] = sessCouriers;
-      partsState.couriersJson = couriersJson;
-    }
-    const zoneStatsJson = JSON.stringify(sessZoneStats);
-    if (partsState.zoneStatsJson !== zoneStatsJson) {
-      patch["couriers/zoneStats"] = sessZoneStats;
-      partsState.zoneStatsJson = zoneStatsJson;
-    }
-    const phonesJson = JSON.stringify(courierPhones);
-    if (partsState.phonesJson !== phonesJson) {
-      patch["couriers/phones"] = courierPhones;
-      partsState.phonesJson = phonesJson;
-    }
-    const statsJson = JSON.stringify(phoneStats);
-    if (partsState.phoneStatsJson !== statsJson) {
-      patch["couriers/phoneStats"] = phoneStats;
-      partsState.phoneStatsJson = statsJson;
-    }
-    const viewersJson = JSON.stringify(activeViewersSummary);
-    if (partsState.activeViewersJson !== viewersJson) {
-      patch["meta/activeViewers"] = activeViewersSummary;
-      partsState.activeViewersJson = viewersJson;
-    }
-    return firebaseReq("PATCH", partsSessionPath(sess.sessionId), partsUnderSubtree(patch))
-      .then(() => {
-        partsWriteError = "";
-        return true;
-      })
-      .catch((err) => {
-        partsWriteError = err && err.message ? err.message : "ERR";
-        return false;
-      });
-  }
-  // ---- END parts-write-path ----
 
   function compareVersions(a, b) {
     const pa = String(a || "0")
@@ -2444,25 +1871,14 @@
       // of the writes.
       const cycleStamp = Date.now();
 
-      const [sessionsRaw, feedersRaw, partsConfigRaw] = await Promise.all([
+      const [sessionsRaw, feedersRaw] = await Promise.all([
         firebaseReq("GET", "/active_sessions").catch((e) => {
           sessionsReadFailed = true;
           sessionsReadErr = e?.message || "ERR";
           return {};
         }),
-        firebaseReq("GET", "/config/feeders").catch(() => ({})),
-        // v11.0-test: the switch that keeps the old bundle being written while a
-        // parts dashboard is tested beside it, plus any dashboard asking for a
-        // full resync. One small read per cycle for every session at once.
-        firebaseReq("GET", "/config/parts_test").catch(() => ({}))
+        firebaseReq("GET", "/config/feeders").catch(() => ({}))
       ]);
-      const partsConfig = partsConfigRaw && typeof partsConfigRaw === "object" ? partsConfigRaw : {};
-      partsDualWrite = Boolean(partsConfig.dualWrite);
-      partsDiagFields = partsConfig.diagFields === false ? false : true;
-      latestResyncReqs =
-        partsConfig.resyncReqs && typeof partsConfig.resyncReqs === "object"
-          ? partsConfig.resyncReqs
-          : {};
 
       const sessionsObj = sessionsRaw || {};
       const activeSessions = Object.values(sessionsObj).filter(
@@ -2774,35 +2190,6 @@
                   return false;
                 });
 
-            // v11.0-test: the parts write. It runs beside the legacy write while
-            // dual-write is on, and replaces it once the dashboard has switched.
-            let partsPromise = Promise.resolve(true);
-            if (supportsPartsShape(sess)) {
-              const partsState = getPartsState(sess.sessionId);
-              partsPromise = writePartsForSession(
-                sess,
-                statusKey,
-                sessRecords,
-                audit,
-                sessTotal,
-                res,
-                cycleStamp,
-                activeViewersSummary
-              ).then((okParts) => {
-                if (okParts) cleanupLegacyAfterParts(sess, partsState);
-                return okParts;
-              });
-              // The old bundle keeps being written until the parts tree is
-              // COMPLETE (every status landed at least once), and again for any
-              // cycle after a parts write failed. One successful status round is
-              // not a whole board, so it is not enough to stop the old write.
-              if (!partsDualWrite && partsState.complete && !partsState.fallbackLegacy) {
-                return partsPromise;
-              }
-            }
-            const joinParts = (legacyPromise) =>
-              partsPromise.then((okParts) => legacyPromise.then((okLegacy) => okLegacy && okParts));
-
             if (!supportsKeyedShape(sess)) {
               // ---- legacy array shape, exactly as v10.50 ----
               const arrayJson = JSON.stringify(sessRecords);
@@ -2822,7 +2209,7 @@
               if (previousState && previousState.mode === "keyed") {
                 patchBody[`tabOrder/${statusKey}`] = null;
               }
-              return joinParts(commit({ mode: "array", arrayJson }));
+              return commit({ mode: "array", arrayJson });
             }
 
             // ---- keyed shape, for dashboards that report 10.51 or newer ----
@@ -2908,7 +2295,7 @@
 
             const nextRecords = new Map();
             for (const [id, entry] of desired) nextRecords.set(id, { json: entry.json, key: entry.key });
-            return joinParts(commit({ mode: "keyed", orderJson, records: nextRecords }));
+            return commit({ mode: "keyed", orderJson, records: nextRecords });
           })
         );
         const okCount = results.filter(Boolean).length;
@@ -3086,9 +2473,6 @@
             patch.courierPhoneStats = phoneStats;
             lastCourierPhoneStats.set(sess.sessionId, statsJson);
           }
-          if (supportsPartsShape(sess)) {
-            return writePartsCouriers(sess, sessCouriers, sessZoneStats, courierPhones, phoneStats, activeViewersSummary, cycleStamp);
-          }
           return firebaseReq("PATCH", `/session_bundles/${encodeURIComponent(sess.sessionId)}`, patch)
             .then(() => true)
             .catch((err) => {
@@ -3176,7 +2560,7 @@
       if (writeOkCount === 0 && targetSessions.length > 0) {
         setBadge(
           "#b91c1c",
-          `v${SCRIPT_VERSION} • Bundle Publish Failed (${lastWriteError || partsWriteError || "Write Error"})`
+          `v${SCRIPT_VERSION} • Bundle Publish Failed (${lastWriteError || "Write Error"})`
         );
         return;
       }
