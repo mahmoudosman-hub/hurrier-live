@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.60</title>
+  <title>Hurrier Live Operations Dashboard v10.61</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -68,7 +68,7 @@ var _React = React,
   useMemo = _React.useMemo,
   useCallback = _React.useCallback,
   useRef = _React.useRef;
-var APP_VERSION = "10.60";
+var APP_VERSION = "10.61";
 var asyncClipboardAvailable = function asyncClipboardAvailable() {
   return typeof navigator !== "undefined" && !!navigator.clipboard && typeof navigator.clipboard.writeText === "function" && !!window.isSecureContext;
 };
@@ -80,8 +80,12 @@ var asyncClipboardAvailable = function asyncClipboardAvailable() {
 // clipboard unchanged). The async clipboard API does not need the gesture, so when it is
 // available the button can wait for the phone numbers; when it is not, it stays well
 // inside 5s and copies what it already has.
+// v10.61: the copy now reads the phones the board already holds (the Active Couriers
+// list and the feeder's published maps) and reaches Hurrier only for a rider nobody has
+// a number for yet. That residual lookup is bounded hard, because a copy tap should
+// never sit there waiting for a number that was already on the board.
 var phoneLookupBudgetMs = function phoneLookupBudgetMs() {
-  return asyncClipboardAvailable() ? 6000 : 2000;
+  return asyncClipboardAvailable() ? 1500 : 1200;
 };
 var withinLookupBudget = function withinLookupBudget(promise) {
   return Promise.race([Promise.resolve(promise)["catch"](function () {
@@ -1352,6 +1356,32 @@ function mapHurrierDeliveryRecord(rec, tabName, idx) {
     raw: rec
   };
 }
+// What the selected set should be after a bulk copy. Cleared only once the copy
+// has actually landed, and only for the "selected" copy: the delayed list is not
+// the selection, and a failed clipboard write has to leave the selection intact
+// so the copy can be retried without picking the orders again.
+function selectionAfterBulkCopy(mode, copied, currentSelection) {
+  if (!copied || mode !== "selected") return currentSelection;
+  return new Set();
+}
+// The select-all checkbox reads this, so clearing the selection unchecks it in
+// the same render. There is no second select-all flag to keep in step.
+function allPageSelectedFrom(pageSelectableItems, selection) {
+  if (!Array.isArray(pageSelectableItems) || pageSelectableItems.length === 0) return false;
+  for (var i = 0; i < pageSelectableItems.length; i++) {
+    if (!selection || !selection.has(pageSelectableItems[i].uid)) return false;
+  }
+  return true;
+}
+// What the copy confirmation says. Only a successful copy of the selection gets
+// one, and it is its own state so it survives the selection clearing underneath
+// it - the copy button that used to carry this message disappears with the
+// selection, which is why it was never visible.
+function bulkCopyNoticeFor(mode, copied, count) {
+  if (!copied || mode !== "selected") return "";
+  var n = Number(count || 0);
+  return n > 0 ? "\u2713 \u062A\u0645 \u0627\u0644\u0646\u0633\u062E (" + n + ")" : "\u2713 \u062A\u0645 \u0627\u0644\u0646\u0633\u062E";
+}
 function buildFullOrderView(orderItem, cachedEntry) {
   var _orderItem$raw, _cachedEntry$detail, _cachedEntry$deliveri, _cachedEntry$deliveri2, _cachedEntry$detail2, _orderItem$raw2, _orderItem$instructio, _orderItem$raw3, _ref2, _ref3, _ref4, _dOrder$order_value, _orderItem$raw4, _orderItem$raw5, _ref5, _ref6, _ref7, _dOrder$order_value2, _orderItem$raw6, _orderItem$raw7, _orderItem$raw8, _orderItem$raw9, _orderItem$raw0, _orderItem$raw1, _orderItem$raw10, _orderItem$raw11, _orderItem$raw12, _orderItem$raw13, _dOrder$detail, _cachedEntry$detail3, _ref11, _ref12, _ref13, _dOrder$order_value3, _orderItem$raw14, _orderItem$raw15, _dOrder$total_volume, _dOrder$total_weight, _dOrder$subtotal, _dOrder$delivery_fee, _dOrder$detail$cod_pa, _dOrder$detail2, _dOrder$detail$cod_co, _dOrder$detail3, _orderItem$raw16, _orderItem$raw17, _dOrder$estimations, _ref14, _ref15, _ref16, _ref17, _ref18, _ref19, _dOrder$manhattan_dis, _dOrder$estimations2, _dteObj$bike, _dteObj$car, _orderItem$raw18, _orderItem$raw19, _ref20, _ref21, _dOrder$detail$prep_d, _dOrder$detail4, _ref22, _ref23, _dOrder$estimated_cou, _dOrder$estimations3, _cachedEntry$notes, _cachedEntry$detail$o, _cachedEntry$detail$o2, _orderItem$instructio2, _orderItem$instructio3;
   var rawOrderFallback = (orderItem === null || orderItem === void 0 || (_orderItem$raw = orderItem.raw) === null || _orderItem$raw === void 0 ? void 0 : _orderItem$raw.order) || {};
@@ -1974,6 +2004,14 @@ function App() {
     _useState100 = _slicedToArray(_useState99, 2),
     courierPhoneStats = _useState100[0],
     setCourierPhoneStats = _useState100[1];
+  // v10.61: the same phones the feeder publishes, keyed by the rider's name. A delivery
+  // record can name a rider with no courier_id, and a rider from another zone is not in
+  // the zone courier list, so neither could be found by id. Stays null on a feeder that
+  // does not publish it yet - every read of it is guarded.
+  var _useStateByNamePhone = useState(null),
+    _useStateByNamePhonePair = _slicedToArray(_useStateByNamePhone, 2),
+    courierPhonesByName = _useStateByNamePhonePair[0],
+    setCourierPhonesByName = _useStateByNamePhonePair[1];
   // v10.60: how big the bundle this tab received actually is. The ongoing cost of the
   // board is bundle size times how often the feeder rewrites it, and the size was the
   // one number nobody had. Measured from the object we already hold, no extra requests.
@@ -2125,6 +2163,10 @@ function App() {
     _useState166 = _slicedToArray(_useState165, 2),
     copyingFollowupState = _useState166[0],
     setCopyingFollowupState = _useState166[1];
+  var _useStateBulkNotice = useState(""),
+    _useStateBulkNoticePair = _slicedToArray(_useStateBulkNotice, 2),
+    bulkCopyNotice = _useStateBulkNoticePair[0],
+    setBulkCopyNotice = _useStateBulkNoticePair[1];
   var _useState167 = useState(""),
     _useState168 = _slicedToArray(_useState167, 2),
     copiedText = _useState168[0],
@@ -3037,6 +3079,22 @@ function App() {
         return changed ? next : prev;
       });
     }
+    if (bundle.courierPhonesByName && _typeof(bundle.courierPhonesByName) === "object") {
+      var namesIn = bundle.courierPhonesByName;
+      setCourierPhonesByName(function (prev) {
+        var changed = false;
+        var next = _objectSpread({}, prev);
+        Object.keys(namesIn).forEach(function (nm) {
+          var p = normalizeText(namesIn[nm] || "");
+          var key = String(nm || "").trim().toLowerCase();
+          if (!key || !p) return;
+          if (next[key] === p) return;
+          next[key] = p;
+          changed = true;
+        });
+        return changed ? next : prev;
+      });
+    }
     if (Array.isArray(bundle.couriers)) {
       setActiveCouriersList(bundle.couriers);
       setKnownCouriersMeta(function (prev) {
@@ -3610,13 +3668,57 @@ function App() {
     var fromList = activeCouriersList.find(function (c) {
       return normalizeText(c.name || c.courier_name || "").toLowerCase() === name;
     });
-    return normalizeText((fromList === null || fromList === void 0 ? void 0 : fromList.phone_number) || "");
-  }, [knownCouriersMeta, activeCouriersList]);
+    if (fromList && fromList.phone_number) return normalizeText(fromList.phone_number);
+    // The feeder's name-keyed map: covers riders outside this board's zones and records
+    // that carry a rider name with no courier_id. Absent on a feeder that predates it.
+    var fromMap = courierPhonesByName ? courierPhonesByName[name] : "";
+    return normalizeText(fromMap || "");
+  }, [knownCouriersMeta, activeCouriersList, courierPhonesByName]);
   var hasValidAssignedRider = useCallback(function (item) {
     if (!item) return false;
     var c = String(item.courier || "").trim();
     return Boolean(c && c !== "-" && c !== "Assigning..." && c !== "Pending Acceptance");
   }, []);
+  // v10.61: the residual phone lookup, for a rider nobody on the board has a number for.
+  // One direct read of what the feeder has already published; only when even that is empty
+  // does it ask the feeder to go to Hurrier. Bounded by the copy budget, so it is fast.
+  var lookupCourierPhoneFast = useCallback(function (courierId, courierName) {
+    var cid = String(courierId || "").trim();
+    if (!cid) return Promise.resolve("");
+    var safeCidKey = safeFbKey(cid);
+    var remember = function remember(phone) {
+      var p = normalizeText(phone || "");
+      if (!p) return "";
+      setKnownCouriersMeta(function (prev) {
+        var cur = prev[cid] || {};
+        if (cur.phone === p) return prev;
+        var next = _objectSpread({}, prev);
+        next[cid] = _objectSpread(_objectSpread({}, cur), {}, {
+          courierId: cid,
+          phone: p
+        });
+        return next;
+      });
+      return p;
+    };
+    return dbFetch("/courier_details/".concat(encodeURIComponent(safeCidKey))).then(function (res) {
+      return res && res.ok ? res.json() : null;
+    })["catch"](function () {
+      return null;
+    }).then(function (data) {
+      var cObj = unwrapCourierRecord(data);
+      var norm = data && data.normalized || {};
+      var direct = remember(norm.phone || cObj.phone_number || cObj.mobile || cObj.phone || "");
+      if (direct) return direct;
+      return fetchCourierDetailsOnDemand(cid, courierName, false).then(function (fetched) {
+        var fcObj = unwrapCourierRecord(fetched);
+        var fnorm = fetched && fetched.normalized || {};
+        return remember(fnorm.phone || fcObj.phone_number || fcObj.mobile || fcObj.phone || "");
+      });
+    })["catch"](function () {
+      return "";
+    });
+  }, [dbFetch, fetchCourierDetailsOnDemand]);
 
   // Warm the phone cache as soon as an order is ticked, so the copy button can write to
   // the clipboard synchronously inside the tap on browsers that only allow a copy while
@@ -3633,7 +3735,7 @@ function App() {
         phonePrefetchRef.current.add(cid);
         fetchCourierDetailsOnDemand(cid, d.courier, false);
       });
-    }, 400);
+    }, 150);
     return function () {
       return clearTimeout(timer);
     };
@@ -3705,11 +3807,10 @@ function App() {
                         break;
                       }
                       _context18.n = 1;
-                      return fetchCourierDetailsOnDemand(item.courierId, item.courier, false);
+                      return lookupCourierPhoneFast(item.courierId, item.courier);
                     case 1:
                       fetched = _context18.v;
-                      cObj = unwrapCourierRecord(fetched);
-                      phone = normalizeText((fetched === null || fetched === void 0 || (_fetched$normalized = fetched.normalized) === null || _fetched$normalized === void 0 ? void 0 : _fetched$normalized.phone) || cObj.phone_number || cObj.mobile || cObj.phone || "");
+                      phone = normalizeText(fetched || "");
                     case 2:
                       if (phone) phoneByUid[item.uid] = phone;
                     case 3:
@@ -3729,9 +3830,17 @@ function App() {
             return copyToClipboard("bulk:".concat(mode), blocks.join("\n\n--------------------\n\n"));
           case 3:
             copied = _context19.v;
-            setCopyingFollowupState(copied ? "done:".concat(mode, ":").concat(itemsList.length) : "");
+            // On a successful copy of the selection the button is about to unmount (the
+            // selection clears), so the confirmation lives in bulkCopyNotice instead. The
+            // delayed copy has no pill, so it keeps the label on its own button.
+            setCopyingFollowupState(copied && mode !== "selected" ? "done:".concat(mode, ":").concat(itemsList.length) : "");
+            setSelectedOrderUids(function (prev) {
+              return selectionAfterBulkCopy(mode, copied, prev);
+            });
+            setBulkCopyNotice(bulkCopyNoticeFor(mode, copied, itemsList.length));
             if (copied) setTimeout(function () {
-              return setCopyingFollowupState("");
+              setCopyingFollowupState("");
+              setBulkCopyNotice("");
             }, 2500);
           case 4:
             return _context19.a(2);
@@ -3741,7 +3850,7 @@ function App() {
     return function (_x10, _x11) {
       return _ref40.apply(this, arguments);
     };
-  }(), [knownCouriersMeta, phoneFromKnownCouriers, fetchCourierDetailsOnDemand, copyToClipboard, formatFollowupBlock]);
+  }(), [knownCouriersMeta, phoneFromKnownCouriers, fetchCourierDetailsOnDemand, lookupCourierPhoneFast, copyToClipboard, formatFollowupBlock]);
 
   // Completed Orders (tab, 2h sweep, and this search shortcut) was removed per Mahmoud's
   // request — the feeder no longer fetches/writes any completed-order data, so jumping
@@ -5360,9 +5469,7 @@ function App() {
       return selectedOrderUids.has(d.uid) && hasValidAssignedRider(d);
     });
     var pageSelectableItems = paginatedDeliveries.filter(hasValidAssignedRider);
-    var allPageSelected = pageSelectableItems.length > 0 && pageSelectableItems.every(function (d) {
-      return selectedOrderUids.has(d.uid);
-    });
+    var allPageSelected = allPageSelectedFrom(pageSelectableItems, selectedOrderUids);
     var quickFilters = [{
       id: "All",
       label: "All (".concat(categoryFacetBase.length, ")")
@@ -5406,7 +5513,9 @@ function App() {
     }, "".concat(activeTab, " Deliveries (").concat(displayedHeaderCount, ")")), !isAnyFilterActive && Number(serverTabTotals[activeTab] || 0) > 0 && Number(serverTabTotals[activeTab]) !== Number(activeHeaderCount || 0) && /*#__PURE__*/React.createElement("span", {
       title: dataIntegrityByTab[activeTab] === "fetch_error" ? "\u0641\u0634\u0644 \u062A\u062D\u0645\u064A\u0644 \u0628\u0639\u0636 \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0645\u0646 Hurrier (\u0627\u062A\u062D\u0645\u0651\u0644 ".concat((_fetchedTabTotals$act = fetchedTabTotals[activeTab]) !== null && _fetchedTabTotals$act !== void 0 ? _fetchedTabTotals$act : "...", " \u0628\u0633) \u2014 \u0647\u064A\u0639\u064A\u062F \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0641\u064A \u0627\u0644\u062F\u0648\u0631\u0629 \u0627\u0644\u062C\u0627\u064A\u0629 \u062A\u0644\u0642\u0627\u0626\u064A\u064B\u0627") : dataIntegrityByTab[activeTab] === "capped" ? "\u0648\u0635\u0644\u0646\u0627 \u0644\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649 \u0644\u0639\u062F\u062F \u0627\u0644\u0635\u0641\u062D\u0627\u062A (45) \u0648\u0641\u064A\u0647 \u0627\u062D\u062A\u0645\u0627\u0644 \u0623\u0648\u0631\u062F\u0631\u0627\u062A \u0623\u0643\u062A\u0631 \u0644\u0633\u0647 \u0645\u062A\u062C\u0627\u0628\u062A\u0634 \u2014 \u0627\u0644\u0639\u062F\u062F \u062F\u0647 (".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0, ") \u0623\u0642\u0644 \u0645\u0646 \u0627\u0644\u062D\u0642\u064A\u0642\u064A \u0639\u0644\u0649 \u0627\u0644\u0623\u063A\u0644\u0628") : "\u0627\u0644\u0645\u062C\u0645\u0651\u0639 \u062C\u0627\u0628 ".concat((_fetchedTabTotals$act2 = fetchedTabTotals[activeTab]) !== null && _fetchedTabTotals$act2 !== void 0 ? _fetchedTabTotals$act2 : "...", " \u0623\u0648\u0631\u062F\u0631 \u0645\u0646 \u0633\u064A\u0631\u0641\u0631 \u0647\u0648\u0631\u064A\u0631 (\u0627\u0644\u0631\u0633\u0645\u064A ").concat(serverTabTotals[activeTab], ") \u0648\u0627\u0644\u0645\u0639\u0631\u0648\u0636 \u062D\u0627\u0644\u064A\u064B\u0627 ").concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0, " \u2014 \u0627\u0644\u0641\u0631\u0642 \u0628\u064A\u062A\u0639\u0648\u0636 \u062A\u0644\u0642\u0627\u0626\u064A\u064B\u0627 \u0623\u0648\u0644 \u0645\u0627 \u0627\u0644\u0641\u064A\u062F\u0631 \u064A\u0628\u0639\u062A \u062A\u062D\u062F\u064A\u062B \u062C\u062F\u064A\u062F"),
       className: "px-2 py-1 rounded-md bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-800"
-    }, dataIntegrityByTab[activeTab] === "fetch_error" ? "\u26A0\uFE0F \u0641\u0634\u0644 \u062A\u062D\u0645\u064A\u0644: ".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0) : dataIntegrityByTab[activeTab] === "capped" ? "\u26A0\uFE0F \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644: ".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0) : "Listed: ".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0))), /*#__PURE__*/React.createElement("button", {
+    }, dataIntegrityByTab[activeTab] === "fetch_error" ? "\u26A0\uFE0F \u0641\u0634\u0644 \u062A\u062D\u0645\u064A\u0644: ".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0) : dataIntegrityByTab[activeTab] === "capped" ? "\u26A0\uFE0F \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644: ".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0) : "Listed: ".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0))), bulkCopyNotice && /*#__PURE__*/React.createElement("span", {
+      className: "px-2.5 py-1 rounded-md bg-emerald-600 text-white text-xs font-bold shadow-sm"
+    }, bulkCopyNotice), /*#__PURE__*/React.createElement("button", {
       type: "button",
       onClick: function onClick() {
         return handleManualBundleRefresh();
