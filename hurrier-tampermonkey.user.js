@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hurrier Live Sync
 // @namespace    https://mahmoudosman-hub.github.io/hurrier-live/
-// @version      11.4
+// @version      11.6
 // @description  [v11.0-test] Parts shape: an opt-in session gets the board split into per-order core/live parts with a version on each and one digest per write, so a status change costs about 250 bytes instead of a whole record. Nothing changes for a session that does not ask for it. [v10.57] Zone name resolution ON: an order that does not resolve to one of a session's own zones is not published to that session. The filter drops only an order that positively names a zone that is not the session's: orders with no zone data, and orders whose zone name exists in two cities, are kept and counted. Both legs of a split order stay together, and a session whose zone names cannot all be resolved is left untouched. config/zoneFilterMode "off" restores v10.53 behaviour, "resolve" drops the cross-status leg pairing.
 // @author       Mahmoud Mohammed
 // @match        https://eg.me.logisticsbackoffice.com/*
@@ -25,7 +25,7 @@
   // Never run inside hidden same-origin iframes (prevents false 2nd-tab standby lock)
   if (window.top !== window.self) return;
 
-  const SCRIPT_VERSION = "11.4";
+  const SCRIPT_VERSION = "11.6";
   const GITHUB_SCRIPT_RAW_URL =
     "https://raw.githubusercontent.com/mahmoudosman-hub/hurrier-live/main/hurrier-tampermonkey.user.js";
   const FIREBASE_DB_URL =
@@ -412,7 +412,12 @@
     // is the one state a board cannot recover from on its own.
     if (state.complete) state.parts.forEach((entry, id) => {
       if (seen.has(id)) return;
-      if (entry.status !== statusKey) return;
+      // A part whose stored status is not one of the round keys was seeded by a
+      // build that stored the raw Hurrier status. It can never match its own
+      // round, so it is aged on the Active round - the one that runs every
+      // cycle - instead of sitting in the tree forever.
+      const knownStatus = PARTS_STATUS_KEYS.indexOf(entry.status) !== -1;
+      if (entry.status !== statusKey && !(statusKey === "Active" && !knownStatus)) return;
       entry.missed = Number(entry.missed || 0) + 1;
       if (entry.missed >= PARTS_UNSEEN_DELETE_CYCLES) toDelete.push(id);
     });
@@ -519,7 +524,11 @@
             cV: (entry.c && entry.c._v) || "",
             lV: (entry.l && entry.l._v) || "",
             key: key,
-            status: (entry.l && entry.l.status) || "",
+            // The round key, not the raw Hurrier status: the aging loop compares
+            // this against "Active"/"Dispatched"/"Queued", and a raw status like
+            // "near_pickup" never matches, which left every part that was on the
+            // board at feeder start frozen in the tree for good.
+            status: (entry.l && entry.l._tab) || "",
             missed: 0
           });
         }
