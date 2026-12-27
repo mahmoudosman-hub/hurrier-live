@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>STAGING · Hurrier 11.5 fixes (detail status, clear selection)</title>
+  <title>STAGING · Hurrier 11.6 (detail status, clear selection, copy notice)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -517,7 +517,7 @@ var _React = React,
   useMemo = _React.useMemo,
   useCallback = _React.useCallback,
   useRef = _React.useRef;
-var APP_VERSION = "11.5";
+var APP_VERSION = "11.6";
 var asyncClipboardAvailable = function asyncClipboardAvailable() {
   return typeof navigator !== "undefined" && !!navigator.clipboard && typeof navigator.clipboard.writeText === "function" && !!window.isSecureContext;
 };
@@ -1808,6 +1808,15 @@ function mapHurrierDeliveryRecord(rec, tabName, idx) {
 // has actually landed, and only for the "selected" copy: the delayed list is not
 // the selection, and a failed clipboard write has to leave the selection intact
 // so the copy can be retried without picking the orders again.
+// What the copy button should say once a bulk copy has landed. Only a
+// successful copy of the selection gets a confirmation, and it is its own state
+// so it survives the selection clearing underneath it - the button that used to
+// carry this message disappears with the selection, which is why he never saw it.
+function bulkCopyNoticeFor(mode, copied, count) {
+  if (!copied || mode !== "selected") return "";
+  var n = Number(count || 0);
+  return n > 0 ? "\u2713 \u062A\u0645 \u0627\u0644\u0646\u0633\u062E (" + n + ")" : "\u2713 \u062A\u0645 \u0627\u0644\u0646\u0633\u062E";
+}
 function selectionAfterBulkCopy(mode, copied, currentSelection) {
   if (!copied || mode !== "selected") return currentSelection;
   return new Set();
@@ -2622,6 +2631,10 @@ function App() {
     _useState166 = _slicedToArray(_useState165, 2),
     copyingFollowupState = _useState166[0],
     setCopyingFollowupState = _useState166[1];
+  var _useStateBulkNotice = useState(""),
+    _useStateBulkNoticePair = _slicedToArray(_useStateBulkNotice, 2),
+    bulkCopyNotice = _useStateBulkNoticePair[0],
+    setBulkCopyNotice = _useStateBulkNoticePair[1];
   var _useState167 = useState(""),
     _useState168 = _slicedToArray(_useState167, 2),
     copiedText = _useState168[0],
@@ -4254,8 +4267,10 @@ function App() {
             setSelectedOrderUids(function (prev) {
               return selectionAfterBulkCopy(mode, copied, prev);
             });
+            setBulkCopyNotice(bulkCopyNoticeFor(mode, copied, itemsList.length));
             if (copied) setTimeout(function () {
-              return setCopyingFollowupState("");
+              setCopyingFollowupState("");
+              setBulkCopyNotice("");
             }, 2500);
           case 4:
             return _context20.a(2);
@@ -5928,7 +5943,9 @@ function App() {
     }, "".concat(activeTab, " Deliveries (").concat(displayedHeaderCount, ")")), !isAnyFilterActive && Number(serverTabTotals[activeTab] || 0) > 0 && Number(serverTabTotals[activeTab]) !== Number(activeHeaderCount || 0) && /*#__PURE__*/React.createElement("span", {
       title: dataIntegrityByTab[activeTab] === "fetch_error" ? "\u0641\u0634\u0644 \u062A\u062D\u0645\u064A\u0644 \u0628\u0639\u0636 \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0645\u0646 Hurrier (\u0627\u062A\u062D\u0645\u0651\u0644 ".concat((_fetchedTabTotals$act = fetchedTabTotals[activeTab]) !== null && _fetchedTabTotals$act !== void 0 ? _fetchedTabTotals$act : "...", " \u0628\u0633) \u2014 \u0647\u064A\u0639\u064A\u062F \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0641\u064A \u0627\u0644\u062F\u0648\u0631\u0629 \u0627\u0644\u062C\u0627\u064A\u0629 \u062A\u0644\u0642\u0627\u0626\u064A\u064B\u0627") : dataIntegrityByTab[activeTab] === "capped" ? "\u0648\u0635\u0644\u0646\u0627 \u0644\u0644\u062D\u062F \u0627\u0644\u0623\u0642\u0635\u0649 \u0644\u0639\u062F\u062F \u0627\u0644\u0635\u0641\u062D\u0627\u062A (45) \u0648\u0641\u064A\u0647 \u0627\u062D\u062A\u0645\u0627\u0644 \u0623\u0648\u0631\u062F\u0631\u0627\u062A \u0623\u0643\u062A\u0631 \u0644\u0633\u0647 \u0645\u062A\u062C\u0627\u0628\u062A\u0634 \u2014 \u0627\u0644\u0639\u062F\u062F \u062F\u0647 (".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0, ") \u0623\u0642\u0644 \u0645\u0646 \u0627\u0644\u062D\u0642\u064A\u0642\u064A \u0639\u0644\u0649 \u0627\u0644\u0623\u063A\u0644\u0628") : "\u0627\u0644\u0645\u062C\u0645\u0651\u0639 \u062C\u0627\u0628 ".concat((_fetchedTabTotals$act2 = fetchedTabTotals[activeTab]) !== null && _fetchedTabTotals$act2 !== void 0 ? _fetchedTabTotals$act2 : "...", " \u0623\u0648\u0631\u062F\u0631 \u0645\u0646 \u0633\u064A\u0631\u0641\u0631 \u0647\u0648\u0631\u064A\u0631 (\u0627\u0644\u0631\u0633\u0645\u064A ").concat(serverTabTotals[activeTab], ") \u0648\u0627\u0644\u0645\u0639\u0631\u0648\u0636 \u062D\u0627\u0644\u064A\u064B\u0627 ").concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0, " \u2014 \u0627\u0644\u0641\u0631\u0642 \u0628\u064A\u062A\u0639\u0648\u0636 \u062A\u0644\u0642\u0627\u0626\u064A\u064B\u0627 \u0623\u0648\u0644 \u0645\u0627 \u0627\u0644\u0641\u064A\u062F\u0631 \u064A\u0628\u0639\u062A \u062A\u062D\u062F\u064A\u062B \u062C\u062F\u064A\u062F"),
       className: "px-2 py-1 rounded-md bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-800"
-    }, dataIntegrityByTab[activeTab] === "fetch_error" ? "\u26A0\uFE0F \u0641\u0634\u0644 \u062A\u062D\u0645\u064A\u0644: ".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0) : dataIntegrityByTab[activeTab] === "capped" ? "\u26A0\uFE0F \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644: ".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0) : "Listed: ".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0))), /*#__PURE__*/React.createElement("button", {
+    }, dataIntegrityByTab[activeTab] === "fetch_error" ? "\u26A0\uFE0F \u0641\u0634\u0644 \u062A\u062D\u0645\u064A\u0644: ".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0) : dataIntegrityByTab[activeTab] === "capped" ? "\u26A0\uFE0F \u063A\u064A\u0631 \u0645\u0643\u062A\u0645\u0644: ".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0) : "Listed: ".concat(activeHeaderCount !== null && activeHeaderCount !== void 0 ? activeHeaderCount : 0))), bulkCopyNotice && /*#__PURE__*/React.createElement("span", {
+      className: "px-2.5 py-1 rounded-md bg-emerald-600 text-white text-xs font-bold shadow-sm"
+    }, bulkCopyNotice), /*#__PURE__*/React.createElement("button", {
       type: "button",
       onClick: function onClick() {
         return handleManualBundleRefresh();
