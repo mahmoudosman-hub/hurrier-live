@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<!-- Hurrier Live Operations Dashboard v10.63 -->
+<!-- Hurrier Live Operations Dashboard v10.64 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Hurrier Live Operations Dashboard v10.63</title>
+  <title>Hurrier Live Operations Dashboard v10.64</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -38,7 +38,7 @@
 <body>
   <div id="root">
     <div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#4b5563;">
-      Loading Hurrier Live Operations Dashboard v10.63...
+      Loading Hurrier Live Operations Dashboard v10.64...
     </div>
   </div>
 
@@ -68,7 +68,7 @@ var _React = React,
   useMemo = _React.useMemo,
   useCallback = _React.useCallback,
   useRef = _React.useRef;
-var APP_VERSION = "10.63";
+var APP_VERSION = "10.64";
 var asyncClipboardAvailable = function asyncClipboardAvailable() {
   return typeof navigator !== "undefined" && !!navigator.clipboard && typeof navigator.clipboard.writeText === "function" && !!window.isSecureContext;
 };
@@ -85,7 +85,10 @@ var asyncClipboardAvailable = function asyncClipboardAvailable() {
 // a number for yet. That residual lookup is bounded hard, because a copy tap should
 // never sit there waiting for a number that was already on the board.
 var phoneLookupBudgetMs = function phoneLookupBudgetMs() {
-  return asyncClipboardAvailable() ? 1500 : 1200;
+  // v10.64: with the async clipboard the copy can safely wait for the full lookup
+  // (~6s of polling); the old 1.5s budget printed "غير مسجل" for numbers that
+  // arrived seconds later. The execCommand fallback still stays inside the gesture.
+  return asyncClipboardAvailable() ? 7000 : 1200;
 };
 var withinLookupBudget = function withinLookupBudget(promise) {
   return Promise.race([Promise.resolve(promise)["catch"](function () {
@@ -3758,21 +3761,27 @@ function App() {
   // the gesture is live. Purely an optimisation: a miss just means the button waits
   // (bounded) at click time.
   useEffect(function () {
-    if (!selectedOrderUids || selectedOrderUids.size === 0) return;
     var timer = setTimeout(function () {
+      var prefetched = 0;
       deliveries.forEach(function (d) {
-        if (!selectedOrderUids.has(d.uid)) return;
+        // v10.64: warm delayed orders too, not only ticked ones, so "copy all
+        // delayed" does not start every phone lookup at tap time. Capped per pass;
+        // phonePrefetchRef keeps each courier to one request.
+        var isDelayed = String(d.deadline || "").includes("-") || d.deadline === "Late";
+        if (!selectedOrderUids.has(d.uid) && !(isDelayed && hasValidAssignedRider(d))) return;
+        if (prefetched >= 30) return;
         var cid = String(d.courierId || "").trim();
         if (!cid || phoneFromKnownCouriers(d)) return;
         if (phonePrefetchRef.current.has(cid)) return;
         phonePrefetchRef.current.add(cid);
+        prefetched += 1;
         fetchCourierDetailsOnDemand(cid, d.courier, false);
       });
     }, 150);
     return function () {
       return clearTimeout(timer);
     };
-  }, [selectedOrderUids, deliveries, phoneFromKnownCouriers, fetchCourierDetailsOnDemand]);
+  }, [selectedOrderUids, deliveries, phoneFromKnownCouriers, fetchCourierDetailsOnDemand, hasValidAssignedRider]);
   var toggleOrderSelection = useCallback(function (e, item) {
     if (e) e.stopPropagation();
     if (!(item !== null && item !== void 0 && item.uid)) return;
